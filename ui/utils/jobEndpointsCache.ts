@@ -11,6 +11,8 @@ export interface CachedJobEndpoint {
   service: string;
   url: string;
   status?: string;
+  template?: string;
+  category?: string;
 }
 
 export interface CachedEndpointsSnapshot {

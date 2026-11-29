@@ -565,7 +565,7 @@ def fetch_job_details(force_namespace=None):
         user_cookie=USER_COOKIE)
     
     for namespace, deployments in result.items():
-        """deployments --> "job_id": {"pods": {}, "services": {}, "ingress": {}, "job": {}} }"""
+        """"""
         for job_id, job in deployments.items():
             workers_status = defaultdict(int)
             workers = ""
@@ -641,8 +641,8 @@ def fetch_job_details(force_namespace=None):
             else:
                 status = "working"
             # parse suspend state (set in job spec/details by watcher; check several shapes)
-            job_spec = job.get("spec", {}) or {}
-            job_status_raw = job.get("status", {}) or {}
+            job_spec = job.get("spec", {})
+            job_status_raw = job.get("status", {})
             suspended = bool(
                 job_spec.get("suspend", False)
                 or job_status_raw.get("suspend", False)
@@ -653,15 +653,17 @@ def fetch_job_details(force_namespace=None):
             job_details.append(
                 Job(
                     job_id=job_id,
-                    spec=job.get("spec", {}),
+                    spec=job_spec,
                     conditions=job.get("status", {}),
                     owner=namespace,
                     name=job_name,
                     workers=workers,
-                    endpoint=endpoints, #"\n".join(urls),
+                    endpoint=endpoints,
                     status=str(status),
                     host_nodes="\n".join(host_nodes),
-                    suspended=suspended)
+                    suspended=suspended,
+                    template=job_spec.get("template", {}).get("chart", ""),
+                    labels=job.get("labels", {}) or {})
             )
     return job_details
 

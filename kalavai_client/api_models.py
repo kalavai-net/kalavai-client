@@ -45,6 +45,8 @@ class Job(BaseModel):
     status: Optional[str] = None
     host_nodes: Optional[str] = None
     suspended: Optional[bool] = False
+    labels: Optional[dict] = {}
+    template: Optional[str] = None
 
 class Service(BaseModel):
     name: Optional[str] = None

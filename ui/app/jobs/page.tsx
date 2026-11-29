@@ -13,7 +13,7 @@ import {
   setCachedJobEndpoints,
   type CachedJobEndpoint,
 } from '@/utils/jobEndpointsCache';
-import { Loader2, ExternalLink, Trash2, Plus, X, RefreshCw, ChevronLeft, ChevronRight, ChevronDown, AlertTriangle, CheckCircle, Check, Copy, Info, Filter, Boxes, Link2, Search, Pause, Play } from 'lucide-react';
+import { Loader2, ExternalLink, Trash2, Plus, X, RefreshCw, ChevronLeft, ChevronRight, ChevronDown, AlertTriangle, CheckCircle, Check, Copy, Info, Filter, Boxes, Link2, FileSearch, Search, Pause, Play } from 'lucide-react';
 
 interface Job {
   job_id: string;
@@ -26,6 +26,8 @@ interface Job {
   endpoint: Record<string, { port: number | null; address: string; link: string } | string>;
   spec?: Record<string, unknown>;
   conditions?: Record<string, unknown>;
+  labels?: Record<string, string>;
+  template?: string;
 }
 
 interface Template { name: string; category?: string; }
@@ -456,14 +458,46 @@ function ParamDescription({ text, className = '' }: { text: string; className?: 
   );
 }
 
-function statusBadge(status: string, suspended?: boolean) {
+function getJobCategory(job: Job): string {
+  // Primary: top-level `labels` dict from the watcher overview payload.
+  // Fallback: labels nested under metadata (older/different watcher shapes).
+  const top = (job.labels as Record<string, unknown> | undefined)?.['kalavai.job.category'];
+  const nested = ((job as unknown as { metadata?: { labels?: Record<string, unknown> } }).metadata?.labels)?.['kalavai.job.category'];
+  const raw = top ?? nested;
+  const v = typeof raw === 'string' ? raw.trim() : '';
+  return v === '' ? 'Other' : v;
+}
+
+function categoryBadge(category: string) {
+  return (
+    <span className="inline-flex h-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 px-2.5 text-[10px] font-bold uppercase leading-none tracking-wide text-primary ring-1 ring-inset ring-primary/20" title={`Category: ${category}`}>
+      {category}
+    </span>
+  );
+}
+
+function getStatusMeta(status: string, suspended?: boolean): { label: string; dot: string; pill: string } {
   if (suspended || status === 'suspended' || status === 'Suspended') {
-    return <span className="px-2 py-0.5 rounded text-xs font-medium bg-gray-200 text-gray-700">Suspended</span>;
+    return { label: 'Suspended', dot: 'bg-gray-500', pill: 'bg-gray-500/10 text-gray-600 dark:text-gray-300 ring-gray-500/20' };
   }
-  const cls = status === 'Running' ? 'bg-green-100 text-green-800' :
-    status === 'Pending' ? 'bg-yellow-100 text-yellow-800' :
-    status === 'Error' ? 'bg-red-100 text-red-800' : 'bg-gray-100 text-gray-800';
-  return <span className={`px-2 py-0.5 rounded text-xs font-medium ${cls}`}>{status || '—'}</span>;
+  const s = (status || '').toLowerCase();
+  if (s === 'running') return { label: status, dot: 'bg-emerald-500', pill: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 ring-emerald-500/20' };
+  if (s === 'pending' || s === 'waiting' || s === 'containercreating') return { label: status, dot: 'bg-amber-500', pill: 'bg-amber-500/10 text-amber-700 dark:text-amber-300 ring-amber-500/20' };
+  if (s === 'error' || s === 'failed' || s === 'crashloopbackoff' || s === 'imagepullbackoff') return { label: status, dot: 'bg-red-500', pill: 'bg-red-500/10 text-red-700 dark:text-red-300 ring-red-500/20' };
+  return { label: status || '—', dot: 'bg-slate-400', pill: 'bg-slate-500/10 text-slate-600 dark:text-slate-300 ring-slate-500/20' };
+}
+
+function statusBadge(status: string, suspended?: boolean) {
+  const meta = getStatusMeta(status, suspended);
+  return (
+    <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${meta.pill}`}>
+      <span className={`relative flex h-1.5 w-1.5`}>
+        <span className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-60 ${meta.dot}`} />
+        <span className={`relative inline-flex h-1.5 w-1.5 rounded-full ${meta.dot}`} />
+      </span>
+      {meta.label}
+    </span>
+  );
 }
 
 function ParamField({ param, value, onChange, invalid }: { param: TemplateParam; value: unknown; onChange: (v: unknown) => void; invalid?: boolean }) {
@@ -830,14 +864,21 @@ function PoolEndpointsReference({ onCopy }: { onCopy: (ok: boolean, label: strin
   const [expandedJob, setExpandedJob] = useState<string | null>(null);
 
   const endpoints = snapshot?.endpoints ?? [];
+  const categories = Array.from(new Set(endpoints.map(e => e.category).filter((c): c is string => !!c))).sort((a, b) => a.localeCompare(b));
+  const templates = Array.from(new Set(endpoints.map(e => e.template).filter((t): t is string => !!t))).sort((a, b) => a.localeCompare(b));
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [templateFilter, setTemplateFilter] = useState('all');
   const q = query.trim().toLowerCase();
-  const filtered = q
-    ? endpoints.filter(e =>
-        e.jobName.toLowerCase().includes(q) ||
-        e.service.toLowerCase().includes(q) ||
-        e.url.toLowerCase().includes(q)
-      )
-    : endpoints;
+  const filtered = endpoints.filter(e => {
+    if (categoryFilter !== 'all' && e.category !== categoryFilter) return false;
+    if (templateFilter !== 'all' && e.template !== templateFilter) return false;
+    if (!q) return true;
+    return (
+      e.jobName.toLowerCase().includes(q) ||
+      e.service.toLowerCase().includes(q) ||
+      e.url.toLowerCase().includes(q)
+    );
+  });
 
   // Group by job for a scannable service → URL listing.
   const groups = new Map<string, CachedJobEndpoint[]>();
@@ -893,6 +934,32 @@ function PoolEndpointsReference({ onCopy }: { onCopy: (ok: boolean, label: strin
                 className="w-full rounded-md border border-border bg-background py-2 pl-9 pr-3 text-sm focus:outline-none focus:ring-1 focus:ring-primary"
               />
             </div>
+            {(categories.length > 0 || templates.length > 0) && (
+              <div className="flex gap-2">
+                {categories.length > 0 && (
+                  <select
+                    value={categoryFilter}
+                    onChange={e => setCategoryFilter(e.target.value)}
+                    className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1.5 text-xs cursor-pointer"
+                    title="Filter by category"
+                  >
+                    <option value="all">All categories</option>
+                    {categories.map(c => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                )}
+                {templates.length > 0 && (
+                  <select
+                    value={templateFilter}
+                    onChange={e => setTemplateFilter(e.target.value)}
+                    className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1.5 text-xs cursor-pointer"
+                    title="Filter by template"
+                  >
+                    <option value="all">All templates</option>
+                    {templates.map(t => <option key={t} value={t}>{t}</option>)}
+                  </select>
+                )}
+              </div>
+            )}
             {groups.size === 0 ? (
               <p className="text-center text-sm text-muted-foreground">No endpoints match “{query.trim()}”.</p>
             ) : (
@@ -916,9 +983,12 @@ function PoolEndpointsReference({ onCopy }: { onCopy: (ok: boolean, label: strin
                       </button>
                       {expanded && (
                         <div className="border-t border-border/60">
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-3 pt-1.5 text-[11px] text-muted-foreground">
+                          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-3 pt-1.5 text-[11px] text-muted-foreground">
+                            {list[0].category && (
+                              <span className="rounded bg-primary/10 px-1.5 py-px font-semibold uppercase text-primary">{list[0].category}</span>
+                            )}
+                            {list[0].template && <span className="font-mono" title={`Template: ${list[0].template}`}>{list[0].template}</span>}
                             <span>ns: {list[0].owner}</span>
-                            {list[0].status && <span>· {list[0].status}</span>}
                           </div>
                           <ul className="divide-y divide-border/60">
                             {list.map(e => {
@@ -1035,8 +1105,39 @@ function JobsContent() {
   // scrollable log box (which has max-h-80 overflow-y-auto), not the modal.
   const podLogRefs = useRef<Map<string, HTMLPreElement>>(new Map());
 
-  const allSelected = jobs.length > 0 && selectedIds.size === jobs.length;
-  const toggleSelectAll = () => setSelectedIds(allSelected ? new Set() : new Set(jobs.map(j => j.job_id)));
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [templateFilter, setTemplateFilter] = useState<string>('all');
+  const [sortKey, setSortKey] = useState<'name' | 'status' | 'endpoints'>('name');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+
+  const statusOptions = ['all', ...Array.from(new Set(jobs.map(j => (j.suspended ? 'Suspended' : j.status) || 'Unknown')))];
+  const categoryOptions = ['all', ...Array.from(new Set(jobs.map(j => getJobCategory(j)))).sort((a, b) => a.localeCompare(b))];
+  const templateOptions = ['all', ...Array.from(new Set(jobs.map(j => (j.template || '').trim()).filter(t => t !== ''))).sort((a, b) => a.localeCompare(b))];
+  const filteredJobs = jobs
+    .filter(j => {
+      if (statusFilter !== 'all') {
+        const s = j.suspended ? 'Suspended' : j.status;
+        if (s !== statusFilter) return false;
+      }
+      if (categoryFilter !== 'all' && getJobCategory(j) !== categoryFilter) return false;
+      if (templateFilter !== 'all' && (j.template || '').trim() !== templateFilter) return false;
+      const q = search.trim().toLowerCase();
+      if (!q) return true;
+      return j.name.toLowerCase().includes(q) || j.owner.toLowerCase().includes(q) ||
+        Object.keys(j.endpoint || {}).some(k => k.toLowerCase().includes(q));
+    })
+    .sort((a, b) => {
+      const d = sortDir === 'asc' ? 1 : -1;
+      if (sortKey === 'status') return ((a.suspended ? 'Suspended' : a.status) || '').localeCompare((b.suspended ? 'Suspended' : b.status) || '') * d;
+      if (sortKey === 'endpoints') return (Object.keys(a.endpoint || {}).length - Object.keys(b.endpoint || {}).length) * d;
+      return a.name.localeCompare(b.name) * d;
+    });
+
+  const allSelected = filteredJobs.length > 0 && filteredJobs.every(j => selectedIds.has(j.job_id));
+  const toggleSelectAll = () => setSelectedIds(allSelected ? new Set() : new Set(filteredJobs.map(j => j.job_id)));
   const toggleSelect = (id: string) => setSelectedIds(prev => { const s = new Set(prev); s.has(id) ? s.delete(id) : s.add(id); return s; });
 
   const handleBulkDelete = async () => {
@@ -1163,6 +1264,8 @@ function JobsContent() {
             service,
             url: href,
             status: job.status,
+            template: job.template,
+            category: getJobCategory(job),
           });
         }
       }
@@ -1362,6 +1465,7 @@ function JobsContent() {
   };
 
   const [suspendingIds, setSuspendingIds] = useState<Set<string>>(new Set());
+  const [suspendConfirm, setSuspendConfirm] = useState<Job | null>(null);
 
   const handleSuspendToggle = async (job: Job) => {
     const suspend = !(job.suspended ?? (String(job.status).toLowerCase() === 'suspended'));
@@ -1375,6 +1479,7 @@ function JobsContent() {
       }
     } catch (err) { showMsg('error', `${suspend ? 'Suspend' : 'Resume'} failed: ${err}`); }
     finally {
+      setSuspendConfirm(null);
       setSuspendingIds(prev => { const s = new Set(prev); s.delete(job.job_id); return s; });
     }
   };
@@ -1613,115 +1718,198 @@ function JobsContent() {
         </div>
       )}
 
-      {/* Jobs table */}
-      <div className="bg-card border border-border rounded-lg overflow-hidden">
+      {/* Jobs list — dense rows, expandable per job */}
+      <div className="space-y-3">
+        {/* Toolbar: search, filter, sort */}
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-3">
+          <div className="relative min-w-[200px] flex-1">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <input value={search} onChange={e => { setSearch(e.target.value); setPage(1); }} placeholder="Search jobs, namespaces, endpoints…"
+              className="w-full rounded-md border border-border bg-background py-2 pl-9 pr-3 text-sm focus:outline-none focus:ring-1 focus:ring-primary" />
+          </div>
+          <select value={statusFilter} onChange={e => { setStatusFilter(e.target.value); setPage(1); }}
+            className="rounded-md border border-border bg-background px-3 py-2 text-sm cursor-pointer">
+            {statusOptions.map(s => <option key={s} value={s}>{s === 'all' ? 'All statuses' : s}</option>)}
+          </select>
+          <select value={categoryFilter} onChange={e => { setCategoryFilter(e.target.value); setPage(1); }}
+            className="rounded-md border border-border bg-background px-3 py-2 text-sm cursor-pointer" title="Filter by category">
+            {categoryOptions.map(c => <option key={c} value={c}>{c === 'all' ? 'All categories' : c}</option>)}
+          </select>
+          <select value={templateFilter} onChange={e => { setTemplateFilter(e.target.value); setPage(1); }}
+            className="rounded-md border border-border bg-background px-3 py-2 text-sm cursor-pointer" title="Filter by template">
+            {templateOptions.map(t => <option key={t} value={t}>{t === 'all' ? 'All templates' : t}</option>)}
+          </select>
+          <select value={sortKey} onChange={e => setSortKey(e.target.value as 'name' | 'status' | 'endpoints')}
+            className="rounded-md border border-border bg-background px-3 py-2 text-sm cursor-pointer" title="Sort by">
+            <option value="name">Name</option>
+            <option value="status">Status</option>
+            <option value="endpoints">Endpoints</option>
+          </select>
+          <button onClick={() => setSortDir(d => d === 'asc' ? 'desc' : 'asc')} className="rounded-md border border-border px-3 py-2 text-sm hover:bg-accent" title={sortDir === 'asc' ? 'Ascending' : 'Descending'}>
+            {sortDir === 'asc' ? '↑' : '↓'}
+          </button>
+          <span className="ml-auto text-xs text-muted-foreground px-1">{filteredJobs.length} job{filteredJobs.length !== 1 ? 's' : ''}</span>
+        </div>
+        {filteredJobs.length > 0 && (
+          <div className="flex items-center justify-between text-xs text-muted-foreground px-1">
+            <label className="flex items-center gap-2 cursor-pointer select-none">
+              <input type="checkbox" checked={allSelected} onChange={toggleSelectAll} className="w-4 h-4 rounded accent-primary cursor-pointer" />
+              {selectedIds.size > 0 ? `${selectedIds.size} selected` : 'Select all'}
+            </label>
+          </div>
+        )}
         {jobs.length === 0 ? (
-          <div className="p-8 text-center text-muted-foreground">No jobs deployed yet. Click "Deploy Job" to get started.</div>
+          <div className="bg-card border border-dashed border-border rounded-xl p-10 text-center">
+            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10 text-primary">
+              <Boxes className="h-6 w-6" />
+            </div>
+            <p className="font-medium">No jobs deployed yet</p>
+            <p className="text-sm text-muted-foreground mt-1">Deploy your first AI workload to see it here.</p>
+            <button onClick={openDeployModal} className="mt-4 inline-flex items-center gap-2 bg-primary text-primary-foreground px-4 py-2 rounded-md text-sm font-medium hover:bg-primary/90">
+              <Plus className="w-4 h-4" /> Deploy Job
+            </button>
+          </div>
+        ) : filteredJobs.length === 0 ? (
+          <div className="bg-card border border-dashed border-border rounded-xl p-8 text-center text-sm text-muted-foreground">
+            No jobs match the current search or filters. Clear search or filters to see all jobs.
+          </div>
         ) : (
-          <table className="w-full">
-            <thead className="bg-muted">
-              <tr>
-                <th className="px-3 py-3 w-8">
-                  <input type="checkbox" checked={allSelected} onChange={toggleSelectAll}
-                    className="w-4 h-4 rounded accent-primary cursor-pointer" />
-                </th>
-                <th className="px-4 py-3 text-left text-sm font-medium">Job</th>
-                <th className="px-4 py-3 text-left text-sm font-medium">Status</th>
-                <th className="px-4 py-3 text-left text-sm font-medium">Endpoints</th>
-                <th className="px-4 py-3 text-left text-sm font-medium w-24">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {jobs.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map((job) => (
-                <tr key={job.job_id} className={`hover:bg-muted/50 ${selectedIds.has(job.job_id) ? 'bg-primary/5' : ''}`}>
-                  <td className="px-3 py-3">
-                    <input type="checkbox" checked={selectedIds.has(job.job_id)} onChange={() => toggleSelect(job.job_id)}
-                      className="w-4 h-4 rounded accent-primary cursor-pointer" />
-                  </td>
-                  <td className="px-4 py-3">
-                    <button onClick={() => openLogs(job)} className="font-medium text-sm text-primary hover:underline text-left">{job.name}</button>
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-1">
-                      <span className="text-xs text-muted-foreground">
-                        <span className="font-medium text-foreground/60">ns:</span> {job.owner}
-                      </span>
-                      {job.host_nodes && (
-                        <ExpandableNodes nodes={job.host_nodes} />
-                      )}
+          <>
+            <ul className="overflow-hidden rounded-xl border border-border bg-card divide-y divide-border/60">
+              {filteredJobs.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map((job) => {
+                const isSuspended = job.suspended ?? (String(job.status).toLowerCase() === 'suspended');
+                const busy = suspendingIds.has(job.job_id);
+                const selected = selectedIds.has(job.job_id);
+                const expanded = expandedId === job.job_id;
+                const endpoints = Object.entries(job.endpoint || {});
+                return (
+                  <li key={job.job_id} className={`transition-colors ${selected ? 'bg-primary/[0.04]' : expanded ? 'bg-muted/30' : 'hover:bg-muted/30'}`}>
+                    {/* Row */}
+                    <div className="flex items-center gap-3 px-4 py-3">
+                      <input type="checkbox" checked={selected} onChange={() => toggleSelect(job.job_id)}
+                        className="w-4 h-4 rounded accent-primary cursor-pointer shrink-0" aria-label={`Select ${job.name}`} />
+                      {categoryBadge(getJobCategory(job))}
+                      <button onClick={() => setExpandedId(expanded ? null : job.job_id)} className="min-w-0 flex-1 text-left" aria-expanded={expanded}>
+                        <span className="flex min-w-0 items-center gap-2">
+                          <span className="truncate font-semibold text-[14px]">{job.name}</span>
+                          {job.template && (
+                            <span className="shrink-0 truncate rounded-md bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground" title={`Template: ${job.template}`}>
+                              {job.template}
+                            </span>
+                          )}
+                        </span>
+                        <span className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+                          <span className="truncate">ns: {job.owner}</span>
+                          {job.workers && <span>workers: {job.workers}</span>}
+                          <span>{endpoints.length} endpoint{endpoints.length !== 1 ? 's' : ''}</span>
+                        </span>
+                      </button>
+                      <span className="hidden sm:block shrink-0">{statusBadge(job.status, job.suspended)}</span>
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <button onClick={() => openLogs(job)} className="p-1.5 hover:bg-accent rounded" title="Inspect logs & spec">
+                          <FileSearch className="w-4 h-4 text-muted-foreground" />
+                        </button>
+                        <button onClick={() => setSuspendConfirm(job)} disabled={busy} className="p-1.5 hover:bg-accent rounded disabled:opacity-50" title={isSuspended ? 'Resume job' : 'Suspend job'}>
+                          {busy ? <Loader2 className="w-4 h-4 animate-spin text-muted-foreground" /> : isSuspended ? <Play className="w-4 h-4 text-green-600" /> : <Pause className="w-4 h-4 text-amber-600" />}
+                        </button>
+                        {deleteConfirm === job.job_id ? (
+                          <span className="flex items-center gap-1">
+                            <button onClick={() => handleDelete(job)} className="px-2 py-1 text-xs bg-red-600 text-white rounded hover:bg-red-700">Confirm</button>
+                            <button onClick={() => setDeleteConfirm(null)} className="px-2 py-1 text-xs border border-border rounded hover:bg-accent">Cancel</button>
+                          </span>
+                        ) : (
+                          <button onClick={() => setDeleteConfirm(job.job_id)} className="p-1.5 hover:bg-accent rounded" title="Delete job">
+                            <Trash2 className="w-4 h-4 text-red-500" />
+                          </button>
+                        )}
+                        <button onClick={() => setExpandedId(expanded ? null : job.job_id)} className="p-1.5 hover:bg-accent rounded" title={expanded ? 'Collapse' : 'Expand'} aria-expanded={expanded}>
+                          <ChevronDown className={`w-4 h-4 text-muted-foreground transition-transform duration-200 ${expanded ? 'rotate-180' : ''}`} />
+                        </button>
+                      </div>
                     </div>
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="space-y-1">
-                      {statusBadge(job.status, job.suspended)}
-                      {job.workers && (
-                        <p className="text-xs text-muted-foreground mt-1">
-                          <span className="font-medium text-foreground/60">workers:</span> {job.workers}
-                        </p>
-                      )}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3">
-                    {Object.keys(job.endpoint || {}).length === 0 ? (
-                      <span className="text-xs text-muted-foreground">—</span>
-                    ) : (
-                      <div className="space-y-1">
-                        {Object.entries(job.endpoint).map(([name, url]) => {
-                          const href = String(url);
-                          const copied = copiedEndpoint === `${job.job_id}:${name}`;
-                          return (
-                            <div key={name} className="flex items-center gap-1">
-                              <a href={href} target="_blank" rel="noopener noreferrer"
-                                className="flex items-center gap-1 text-sm text-primary hover:underline min-w-0">
-                                <span className="truncate">{name}</span> <ExternalLink className="w-3 h-3 shrink-0" />
-                              </a>
-                              <button onClick={() => copyEndpoint(job.job_id, name, href)}
-                                className="p-1 hover:bg-accent rounded shrink-0" title={`Copy ${name} endpoint URL`}>
-                                {copied ? <Check className="w-3.5 h-3.5 text-green-600" /> : <Copy className="w-3.5 h-3.5 text-muted-foreground" />}
-                              </button>
-                            </div>
-                          );
-                        })}
+                    {/* Expanded detail */}
+                    {expanded && (
+                      <div className="border-t border-border/60 bg-muted/20 px-4 py-3 pl-[68px]">
+                        <div className="sm:hidden mb-2">{statusBadge(job.status, job.suspended)}</div>
+                        {job.host_nodes && (
+                          <div className="mb-2"><ExpandableNodes nodes={job.host_nodes} /></div>
+                        )}
+                        {endpoints.length === 0 ? (
+                          <p className="text-xs text-muted-foreground">No public endpoints</p>
+                        ) : (
+                          <div className="grid gap-1.5 sm:grid-cols-2">
+                            {endpoints.map(([name, url]) => {
+                              const href = String(url);
+                              const copied = copiedEndpoint === `${job.job_id}:${name}`;
+                              return (
+                                <div key={name} className="flex items-center gap-1.5 rounded-md bg-card border border-border/50 px-2.5 py-1.5">
+                                  <a href={href} target="_blank" rel="noopener noreferrer" className="flex min-w-0 flex-1 items-center gap-1 text-[13px] font-medium text-primary hover:underline" title={href}>
+                                    <span className="truncate">{name}</span><ExternalLink className="w-3 h-3 shrink-0" />
+                                  </a>
+                                  <button onClick={() => copyEndpoint(job.job_id, name, href)} className="p-1 hover:bg-accent rounded shrink-0" title={`Copy ${name} endpoint URL`}>
+                                    {copied ? <Check className="w-3.5 h-3.5 text-green-600" /> : <Copy className="w-3.5 h-3.5 text-muted-foreground" />}
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     )}
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="flex items-center gap-1">
-                      {(() => {
-                        const isSuspended = job.suspended ?? (String(job.status).toLowerCase() === 'suspended');
-                        const busy = suspendingIds.has(job.job_id);
-                        return (
-                          <button
-                            onClick={() => handleSuspendToggle(job)}
-                            disabled={busy}
-                            className="p-1.5 hover:bg-accent rounded disabled:opacity-50"
-                            title={isSuspended ? 'Resume job' : 'Suspend job'}
-                          >
-                            {busy
-                              ? <Loader2 className="w-4 h-4 animate-spin text-muted-foreground" />
-                              : isSuspended
-                                ? <Play className="w-4 h-4 text-green-600" />
-                                : <Pause className="w-4 h-4 text-amber-600" />}
-                          </button>
-                        );
-                      })()}
-                      {deleteConfirm === job.job_id ? (
-                        <>
-                          <button onClick={() => handleDelete(job)} className="px-2 py-1 text-xs bg-red-600 text-white rounded hover:bg-red-700">Confirm</button>
-                          <button onClick={() => setDeleteConfirm(null)} className="px-2 py-1 text-xs border border-border rounded hover:bg-accent">Cancel</button>
-                        </>
-                      ) : (
-                        <button onClick={() => setDeleteConfirm(job.job_id)} className="p-1.5 hover:bg-accent rounded" title="Delete job">
-                          <Trash2 className="w-4 h-4 text-red-500" />
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                  </li>
+                );
+              })}
+            </ul>
+            <div className="bg-card border border-border rounded-lg overflow-hidden">
+              <Pagination page={page} pageSize={PAGE_SIZE} total={filteredJobs.length} onPageChange={setPage} />
+            </div>
+          </>
         )}
-        <Pagination page={page} pageSize={PAGE_SIZE} total={jobs.length} onPageChange={setPage} />
       </div>
+
+      {/* ── Suspend/Resume confirmation ── */}
+      {suspendConfirm && (() => {
+        const isSuspended = suspendConfirm.suspended ?? (String(suspendConfirm.status).toLowerCase() === 'suspended');
+        const busy = suspendingIds.has(suspendConfirm.job_id);
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={() => !busy && setSuspendConfirm(null)}>
+            <div className="bg-card border border-border rounded-lg shadow-xl w-full max-w-md mx-4" onClick={e => e.stopPropagation()}>
+              <div className="flex items-center justify-between px-5 py-4 border-b border-border">
+                <h2 className="font-semibold">{isSuspended ? 'Resume job?' : 'Suspend job?'}</h2>
+                <button onClick={() => !busy && setSuspendConfirm(null)} className="p-1 hover:bg-accent rounded" disabled={busy}>
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="px-5 py-4 space-y-2">
+                <p className="text-sm text-muted-foreground">
+                  {isSuspended ? (
+                    <>This will resume job <code className="font-semibold text-foreground">"{suspendConfirm.name}"</code> and restart its containers.</>
+                  ) : (
+                    <>This will suspend job <code className="font-semibold text-foreground">"{suspendConfirm.name}"</code>, stopping all its containers and freeing up the resources they were using.</>
+                  )}
+                </p>
+              </div>
+              <div className="flex items-center justify-end gap-2 px-5 py-4 border-t border-border">
+                <button
+                  onClick={() => setSuspendConfirm(null)}
+                  disabled={busy}
+                  className="px-4 py-2 border border-border rounded-md text-sm hover:bg-accent disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={() => handleSuspendToggle(suspendConfirm)}
+                  disabled={busy}
+                  className={`flex items-center gap-2 px-4 py-2 rounded-md text-sm font-medium text-white disabled:opacity-50 ${isSuspended ? 'bg-green-600 hover:bg-green-700' : 'bg-amber-600 hover:bg-amber-700'}`}
+                >
+                  {busy && <Loader2 className="w-4 h-4 animate-spin" />}
+                  {isSuspended ? 'Resume' : 'Suspend'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ── Deploy Modal (3 steps) ── */}
       {deployOpen && (
