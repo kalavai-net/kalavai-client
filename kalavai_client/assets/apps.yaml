@@ -155,7 +155,7 @@ releases:
     namespace: cert-manager
     chart: oci://quay.io/jetstack/charts/cert-manager
     version: "v1.19.1"
-    installed: {{deploy_rocm|default("False", true)}}
+    installed: true
     set:
       - name: crds.enabled
         value: false  # We'll handle CRDs manually in the kalavai-runner

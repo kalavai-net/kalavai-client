@@ -54,11 +54,11 @@ core:
   thanos_retention_1h: "70d"
   # GPU
   gpu_deviceSplitCount: 4
-  gpu_nodeSchedulerPolicy : binpack
-  gpu_gpuSchedulerPolicy : binpack
+  gpu_nodeSchedulerPolicy: binpack
+  gpu_gpuSchedulerPolicy: binpack
 
 pool:
-  dns_api_token: null
+  dns_api_token_base64: null # Must be encoded: echo -n "token" | base64 -w 0
   dns_email: "info@kalavai.net"
   dns_subdomain: "spaces.kalavai.net"
   dns_cert_manager_namespace: "cert-manager"

@@ -52,7 +52,7 @@ spec:
   interval: 1h
   url: https://kalavai-net.github.io/helm-charts/
 ---
-{% if dns_api_token %}
+{% if dns_api_token_base64 %}
 apiVersion: v1
 kind: Secret
 metadata:
@@ -60,8 +60,8 @@ metadata:
   namespace: {{ dns_cert_manager_namespace }} # same as cert-manager
 type: Opaque
 data:
-  # echo -n "token" | base64
-  access-token: {{ dns_api_token | b64encode }}
+  # must be base64 encoded
+  access-token: "{{ dns_api_token_base64 }}"
 ---
 apiVersion: cert-manager.io/v1
 kind: ClusterIssuer
