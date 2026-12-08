@@ -168,7 +168,7 @@ releases:
           - "-c"
           - |
             echo ">>> Waiting for CRDs to establish and traefik to be ready....$(date)"
-            sleep 240
+            sleep 150
             echo ">>> PRESYNC completed: $(date)"
   - name: rocm
     needs: 

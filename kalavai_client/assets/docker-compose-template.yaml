@@ -45,7 +45,7 @@ services:
 # run worker only if command is set
 {%if command %}
   {{service_name}}:
-    image: ghcr.io/kalavai-net/kalavai-runner-{{target_platform}}:latest
+    image: ghcr.io/kalavai-net/kalavai-runner-{{target_platform}}:{{runner_version}}
     {% if num_gpus and num_gpus > 0 %}
     devices:
     - nvidia.com/gpu=all # or nvidia.com/gpu=0 for a specific GPU

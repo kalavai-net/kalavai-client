@@ -108,6 +108,9 @@ metadata:
   name: default # must be named default
   namespace: {{ dns_ingress_controller_namespace }} # The namespace where Traefik is installed
 spec:
+  # Is certificates required? https://github.com/traefik/traefik-helm-chart/issues/187#issuecomment-1338147700
+  # certificates:
+  # - secretName: wildcard-tls-secret # Matches the secretName in your Certificate
   defaultCertificate:
     secretName: wildcard-tls-secret # Matches the secretName in your Certificate
 {% endif %}

@@ -16,6 +16,7 @@ import yaml
 import kalavai_client
 from kalavai_client.auth import KalavaiAuth
 from kalavai_client.env import (
+    KUBE_VERSION,
     SERVER_IP_KEY,
     DOCKER_COMPOSE_TEMPLATE,
     DEFAULT_CONTAINER_NAME,
@@ -215,7 +216,8 @@ def generate_compose_config(
         "watcher_api_key": watcher_api_key,
         "kalavai_api_port": kalavai_api_port,
         "kalavai_api_key": kalavai_api_key,
-        "kalavai_api_image_version": kalavai_api_version if kalavai_api_version is not None else kalavai_client.__version__ 
+        "kalavai_api_image_version": kalavai_api_version if kalavai_api_version is not None else kalavai_client.__version__,
+        "runner_version": KUBE_VERSION if KUBE_VERSION is not None else "latest"
     }
     for key, value in kwargs.items():
         print(f"Injecting value to compose config: {key}")
