@@ -41,7 +41,7 @@ releases:
     namespace: longhorn-system
     chart: longhorn/longhorn
     version: 1.13.0
-    installed: true
+    installed: {{deploy_storage|default("false", true)}}
     set: #https://github.com/longhorn/longhorn/blob/master/chart/values.yaml
     - name: service.ui.type
       value: NodePort
@@ -155,7 +155,7 @@ releases:
     namespace: cert-manager
     chart: oci://quay.io/jetstack/charts/cert-manager
     version: "v1.19.1"
-    installed: true
+    installed: {{ (true if (deploy_rocm | default(false) or deploy_cert_manager | default(false)) else false) | lower }}
     set:
       - name: crds.enabled
         value: false  # We'll handle CRDs manually in the kalavai-runner
