@@ -32,5 +32,5 @@ helm install nvidia-operator --wait \
 
 Build and push for arm64 (mac, raspberry pi)
 
-bash build_images.sh --version v1.37.1-k3s1
+bash build_images.sh --version v1.37.1-k3s1 --template-version 1
 

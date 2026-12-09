@@ -60,6 +60,8 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+node_external_ip=$node_ip
+
 # wait for network interface to be available (if set)
 iface_server=""
 iface_worker=""
@@ -136,7 +138,7 @@ if [[ "$command" == "server" ]]; then
     --cluster-init \
     --advertise-address $node_ip \
     --bind-address 0.0.0.0 \
-    --node-external-ip $node_ip \
+    --node-external-ip $node_external_ip \
     --node-name $node_name \
     --service-node-port-range $port_range \
     $iface_server \
@@ -156,7 +158,7 @@ elif [[ "$command" == "seed" ]]; then
     --server $server_ip \
     --advertise-address $node_ip \
     --bind-address 0.0.0.0 \
-    --node-external-ip $node_ip \
+    --node-external-ip $node_external_ip \
     --node-name $node_name \
     --token $token \
     $iface_server \
@@ -172,7 +174,7 @@ else
     exit 1
   fi
   exec /bin/k3s $command \
-    --node-external-ip $node_ip \
+    --node-external-ip $node_external_ip \
     --node-ip $node_ip \
     --bind-address 0.0.0.0 \
     --server $server_ip \
