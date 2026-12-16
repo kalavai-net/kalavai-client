@@ -35,6 +35,8 @@ spec:
                 secretKeyRef:
                   name: kalavai-ui-secret
                   key: access-key
+            - name: NEXT_PUBLIC_BASE_TEMPLATE_NAME
+              value: "kalavai-templates/kalavai-base"
             - name: SHOW_RESOURCES
               value: "true"
             - name: SHOW_MONITORING

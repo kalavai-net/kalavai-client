@@ -265,10 +265,7 @@ class KalavaiApiClient {
     template_version?: string;
     values: Record<string, unknown>;
     force_namespace?: string;
-    target_labels?: Record<string, string[]>;
-    target_labels_ops?: string;
     random_suffix?: boolean;
-    resources?: Record<string, unknown>;
   }) {
     return this.post('deploy_job', data);
   }
@@ -278,7 +275,6 @@ class KalavaiApiClient {
     values: Record<string, unknown>;
     force_namespace?: string;
     default_values?: Record<string, unknown>;
-    target_labels?: Record<string, string[]>;
   }) {
     return this.post('deploy_custom_job', data);
   }

@@ -32,12 +32,39 @@ interface Job {
 
 interface Template { name: string; category?: string; }
 
+interface AdditionalProps {
+  kind: 'scalar' | 'array';
+  itemType?: string | string[];
+  options?: string[];
+}
+
 interface TemplateParam {
   name: string; type: string | string[]; default: unknown;
   description: string; required: boolean; options?: string[];
   itemType?: string | string[]; // For arrays - the type of items in the array
   properties?: Record<string, TemplateParam>; // For objects - nested properties
-  additionalProperties?: boolean; // For objects - allow arbitrary extra key-value pairs
+  additionalProperties?: boolean | AdditionalProps; // Free-form extra keys; object form describes the value schema
+}
+
+// Normalise an `additionalProperties` schema into a structured descriptor.
+// `true` (or a non-array schema) means scalar string values; an array schema
+// means each extra key maps to a list of values (e.g. nodeSelectors).
+function parseAdditionalProps(ap: unknown): AdditionalProps | undefined {
+  if (ap === true) return { kind: 'scalar' };
+  if (!ap || typeof ap !== 'object' || Array.isArray(ap)) return undefined;
+  const schema = ap as { type?: string | string[]; items?: any; enum?: unknown[] };
+  if (hasType(schema.type as string | string[] || 'string', 'array')) {
+    const itemSchema = (schema.items as any) || { type: 'string' };
+    const itemType = itemSchema.enum ? 'enum' : getPrimaryType(itemSchema.type || 'string');
+    return { kind: 'array', itemType, options: itemSchema.enum as string[] | undefined };
+  }
+  return { kind: 'scalar' };
+}
+
+function getAdditionalKind(ap: TemplateParam['additionalProperties']): 'scalar' | 'array' | null {
+  if (!ap) return null;
+  if (ap === true) return 'scalar';
+  return ap.kind;
 }
 
 interface TemplateData {
@@ -198,8 +225,16 @@ function castFormValues(values: Record<string, unknown>, params: Record<string, 
       const casted = param.properties ? castFormValues(value as Record<string, unknown>, param.properties) : {};
       if (param.additionalProperties) {
         const defined = new Set(Object.keys(param.properties || {}));
+        const kind = getAdditionalKind(param.additionalProperties);
+        const ap = param.additionalProperties === true ? undefined : param.additionalProperties as AdditionalProps;
         for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-          if (!defined.has(k)) casted[k] = typeof v === 'string' ? v : v;
+          if (defined.has(k)) continue;
+          if (kind === 'array') {
+            const arr = Array.isArray(v) ? v : (v === undefined || v === null || v === '' ? [] : [v]);
+            casted[k] = arr.map(item => castValue(item, ap?.itemType || 'string'));
+          } else {
+            casted[k] = typeof v === 'string' ? v : v;
+          }
         }
       }
       result[name] = casted;
@@ -242,9 +277,8 @@ function processObjectProperties(
     // Handle nested object types
     if (hasType(schema.type, 'object')) {
       const hasNestedProps = !!schema.properties && typeof schema.properties === 'object';
-      const allowsAdditional = (schema as any).additionalProperties === true ||
-        (typeof (schema as any).additionalProperties === 'object' && (schema as any).additionalProperties !== null);
-      console.log(`${indent}[processObjectProperties] Found nested object: ${name} (additionalProperties=${allowsAdditional})`);
+      const additionalProps = parseAdditionalProps((schema as any).additionalProperties);
+      console.log(`${indent}[processObjectProperties] Found nested object: ${name} (additionalProperties=${JSON.stringify(additionalProps)})`);
       const nestedRequired = (schema as any).required || [];
       const nestedParams = hasNestedProps
         ? processObjectProperties(schema.properties, value as any, nestedRequired, depth + 1)
@@ -257,7 +291,7 @@ function processObjectProperties(
         description: schema.description || '',
         required: isRequired,
         properties: nestedParams,
-        additionalProperties: allowsAdditional,
+        additionalProperties: additionalProps,
       };
       console.log(`${indent}[processObjectProperties] Added nested object ${name} with ${Object.keys(nestedParams).length} properties`);
       return;
@@ -333,9 +367,8 @@ function buildParams(data: TemplateData): Record<string, TemplateParam> {
     // Handle object types
     if (hasType(schema.type, 'object')) {
       const hasNestedProps = !!schema.properties && typeof schema.properties === 'object';
-      const allowsAdditional = (schema as any).additionalProperties === true ||
-        (typeof (schema as any).additionalProperties === 'object' && (schema as any).additionalProperties !== null);
-      console.log(`[buildParams] Found top-level object: ${name} (additionalProperties=${allowsAdditional})`);
+      const additionalProps = parseAdditionalProps((schema as any).additionalProperties);
+      console.log(`[buildParams] Found top-level object: ${name} (additionalProperties=${JSON.stringify(additionalProps)})`);
       const nestedRequired = (schema as any).required || [];
       const nestedParams = hasNestedProps
         ? processObjectProperties(schema.properties, value as any, nestedRequired, 1)
@@ -348,7 +381,7 @@ function buildParams(data: TemplateData): Record<string, TemplateParam> {
         description: schema.description || '',
         required: required.includes(name),
         properties: nestedParams,
-        additionalProperties: allowsAdditional,
+        additionalProperties: additionalProps,
       };
       console.log(`[buildParams] Added top-level object ${name} with ${Object.keys(nestedParams).length} properties`);
       return;
@@ -398,26 +431,15 @@ function buildParams(data: TemplateData): Record<string, TemplateParam> {
   return params;
 }
 
-function buildResourcesParams(data: TemplateData): Record<string, TemplateParam> {
-  const params: Record<string, TemplateParam> = {};
-  
-  // Check if resources property exists in schema
-  const resourcesSchema = data.schema?.properties?.['resources'];
-  
-  if (!resourcesSchema) {
-    return params;
-  }
-  
-  // If resources is an object with properties, parse those properties
-  if (resourcesSchema.type === 'object' && resourcesSchema.properties) {
-    const required = resourcesSchema.required || [];
-    const resourcesValues = data.values?.['resources'] as Record<string, unknown> || {};
-    
-    const processedParams = processObjectProperties(resourcesSchema.properties, resourcesValues, required, 1);
-    Object.assign(params, processedParams);
-  }
-  
-  return params;
+// System-wide parameters live in the parent chart every template depends on.
+// Panel 2 loads this schema so users can override base values (e.g. resources,
+// replicas, scheduling) without per-template hardcoded fields.
+// Configurable at deploy time via NEXT_PUBLIC_BASE_TEMPLATE_NAME.
+const BASE_TEMPLATE_NAME =
+  process.env.NEXT_PUBLIC_BASE_TEMPLATE_NAME || 'kalavai-templates/kalavai-base';
+
+function buildResourcesParams(_data: TemplateData): Record<string, TemplateParam> {
+  return {};
 }
 
 // ── Single-open accordion plumbing for template object blocks ──
@@ -600,15 +622,188 @@ function ParamField({ param, value, onChange, invalid }: { param: TemplateParam;
   return <input type="text" className={base} value={String(value ?? param.default ?? '')} onChange={e => onChange(castValue(e.target.value, param.type))} />;
 }
 
+// Editor for free-form extra keys on objects with `additionalProperties`.
+// Scalar mode: key → single string value. Array mode: key → list of values,
+// where each entry renders its own value inputs with add/remove item buttons
+// (e.g. nodeSelectors: { "nvidia.com/gpu.product": ["A100", "H100"] }).
+function ExtraPropsEditor({
+  objectValue, definedKeys, extraEntries, additional, onChange,
+}: {
+  objectValue: Record<string, unknown>;
+  definedKeys: Set<string>;
+  extraEntries: [string, unknown][];
+  additional: AdditionalProps;
+  onChange: (v: Record<string, unknown>) => void;
+}) {
+  const [newKey, setNewKey] = useState('');
+  const [newVal, setNewVal] = useState('');
+  const [newVals, setNewVals] = useState<string[]>(['']);
+  const [keyError, setKeyError] = useState<string | null>(null);
+  const isArray = additional.kind === 'array';
+  const itemPlaceholder = 'Value, e.g. A100';
+
+  const addEntry = () => {
+    const key = newKey.trim();
+    if (!key) { setKeyError('Enter a key name.'); return; }
+    if (definedKeys.has(key) || key in objectValue) { setKeyError(`"${key}" already exists.`); return; }
+    if (isArray) {
+      const vals = newVals.map(v => v.trim()).filter(v => v !== '');
+      onChange({ ...objectValue, [key]: vals });
+      setNewVals(['']);
+    } else {
+      onChange({ ...objectValue, [key]: newVal });
+      setNewVal('');
+    }
+    setNewKey(''); setKeyError(null);
+  };
+
+  return (
+    <div className="rounded-md border border-dashed border-border bg-card px-3 py-3">
+      {extraEntries.length > 0 && (
+        <ul className="mt-2 space-y-2">
+          {extraEntries.map(([k, v]) => {
+            const removeKey = () => {
+              const next = { ...objectValue };
+              delete next[k];
+              onChange(next);
+            };
+            if (isArray) {
+              const items = Array.isArray(v) ? (v as unknown[]) : (v === undefined || v === null ? [] : [v]);
+              const setItems = (next: unknown[]) => onChange({ ...objectValue, [k]: next });
+              return (
+                <li key={k} className="rounded-md border border-border/60 px-2 py-2">
+                  <div className="flex items-center gap-2">
+                    <code className="min-w-0 flex-1 truncate text-xs font-semibold" title={k}>{k}</code>
+                    <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">{items.length} value{items.length !== 1 ? 's' : ''}</span>
+                    <button type="button" onClick={removeKey} className="shrink-0 rounded p-1.5 hover:bg-accent" title={`Remove ${k}`}>
+                      <Trash2 className="h-4 w-4 text-red-500" />
+                    </button>
+                  </div>
+                  <div className="mt-1.5 space-y-1.5">
+                    {items.map((item, i) => (
+                      <div key={i} className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1.5 text-sm"
+                          value={typeof item === 'string' ? item : String(item ?? '')}
+                          onChange={e => {
+                            const next = [...items];
+                            next[i] = e.target.value;
+                            setItems(next);
+                          }}
+                          placeholder={itemPlaceholder}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setItems(items.filter((_, j) => j !== i))}
+                          className="shrink-0 rounded p-1.5 hover:bg-accent"
+                          title="Remove value"
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-red-500" />
+                        </button>
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => setItems([...items, ''])}
+                      className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-accent"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Add value
+                    </button>
+                  </div>
+                </li>
+              );
+            }
+            return (
+              <li key={k} className="flex items-center gap-2">
+                <code className="min-w-0 flex-1 truncate text-xs font-semibold" title={k}>{k}</code>
+                <input
+                  type="text"
+                  className="min-w-0 flex-[2] rounded-md border border-border bg-background px-2 py-1.5 text-sm"
+                  value={typeof v === 'string' ? v : String(v ?? '')}
+                  onChange={e => onChange({ ...objectValue, [k]: e.target.value })}
+                  placeholder="value"
+                />
+                <button
+                  type="button"
+                  onClick={removeKey}
+                  className="shrink-0 rounded p-1.5 hover:bg-accent"
+                  title={`Remove ${k}`}
+                >
+                  <Trash2 className="h-4 w-4 text-red-500" />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+        <input
+          type="text"
+          className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1.5 text-sm"
+          value={newKey}
+          onChange={e => { setNewKey(e.target.value); setKeyError(null); }}
+          placeholder="Key, e.g. nvidia.com/gpu.product"
+        />
+        {isArray ? (
+          <div className="flex min-w-0 flex-[2] flex-col gap-1.5">
+            {newVals.map((nv, i) => (
+              <div key={i} className="flex items-center gap-2">
+                <input
+                  type="text"
+                  className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1.5 text-sm"
+                  value={nv}
+                  onChange={e => setNewVals(prev => prev.map((p, j) => j === i ? e.target.value : p))}
+                  placeholder={i === 0 ? itemPlaceholder : 'Another value (optional)'}
+                />
+                {newVals.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setNewVals(prev => prev.filter((_, j) => j !== i))}
+                    className="shrink-0 rounded p-1.5 hover:bg-accent"
+                    title="Remove value"
+                  >
+                    <Trash2 className="h-3.5 w-3.5 text-red-500" />
+                  </button>
+                )}
+              </div>
+            ))}
+            <button
+              type="button"
+              onClick={() => setNewVals(prev => [...prev, ''])}
+              className="flex w-fit items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-accent"
+            >
+              <Plus className="h-3.5 w-3.5" /> Add value
+            </button>
+          </div>
+        ) : (
+          <input
+            type="text"
+            className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1.5 text-sm"
+            value={newVal}
+            onChange={e => setNewVal(e.target.value)}
+            placeholder="Value, e.g. 0.0.0.0"
+          />
+        )}
+        <button
+          type="button"
+          onClick={addEntry}
+          className="flex shrink-0 items-center gap-1 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+        >
+          <Plus className="h-4 w-4" /> Add
+        </button>
+      </div>
+      {keyError && <p className="mt-1 text-xs font-medium text-red-600">{keyError}</p>}
+    </div>
+  );
+}
+
 function ObjectParamField({ param, value, onChange }: { param: TemplateParam; value: unknown; onChange: (v: unknown) => void }) {
   const objectValue = (value as Record<string, unknown>) || {};
   const definedKeys = new Set(Object.keys(param.properties || {}));
   const extraEntries = param.additionalProperties
     ? Object.entries(objectValue).filter(([k]) => !definedKeys.has(k))
     : [];
-  const [newKey, setNewKey] = useState('');
-  const [newVal, setNewVal] = useState('');
-  const [keyError, setKeyError] = useState<string | null>(null);
 
   const missing: string[] = param.properties ? getMissingRequired(param.properties, objectValue) : [];
   const group = useContext(ObjectAccordionContext);
@@ -737,70 +932,13 @@ function ObjectParamField({ param, value, onChange }: { param: TemplateParam; va
             })}
           </SingleOpenGroup>
           {param.additionalProperties && (
-            <div className="rounded-md border border-dashed border-border bg-card px-3 py-3">
-              <p className="text-sm font-medium">
-                Custom properties <span className="ml-1 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">{extraEntries.length} added</span>
-              </p>
-              <p className="mt-0.5 text-xs text-muted-foreground">This object allows arbitrary key-value pairs alongside the schema fields above.</p>
-              {extraEntries.length > 0 && (
-                <ul className="mt-2 space-y-1.5">
-                  {extraEntries.map(([k, v]) => (
-                    <li key={k} className="flex items-center gap-2">
-                      <code className="min-w-0 flex-1 truncate text-xs font-semibold" title={k}>{k}</code>
-                      <input
-                        type="text"
-                        className="min-w-0 flex-[2] rounded-md border border-border bg-background px-2 py-1.5 text-sm"
-                        value={typeof v === 'string' ? v : String(v ?? '')}
-                        onChange={e => onChange({ ...objectValue, [k]: e.target.value })}
-                        placeholder="value"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const next = { ...objectValue };
-                          delete next[k];
-                          onChange(next);
-                        }}
-                        className="shrink-0 rounded p-1.5 hover:bg-accent"
-                        title={`Remove ${k}`}
-                      >
-                        <Trash2 className="h-4 w-4 text-red-500" />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <div className="mt-2 flex flex-col gap-2 sm:flex-row">
-                <input
-                  type="text"
-                  className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1.5 text-sm"
-                  value={newKey}
-                  onChange={e => { setNewKey(e.target.value); setKeyError(null); }}
-                  placeholder="Key, e.g. HOST"
-                />
-                <input
-                  type="text"
-                  className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1.5 text-sm"
-                  value={newVal}
-                  onChange={e => setNewVal(e.target.value)}
-                  placeholder="Value, e.g. 0.0.0.0"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    const key = newKey.trim();
-                    if (!key) { setKeyError('Enter a key name.'); return; }
-                    if (definedKeys.has(key) || key in objectValue) { setKeyError(`"${key}" already exists.`); return; }
-                    onChange({ ...objectValue, [key]: newVal });
-                    setNewKey(''); setNewVal(''); setKeyError(null);
-                  }}
-                  className="flex shrink-0 items-center gap-1 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90"
-                >
-                  <Plus className="h-4 w-4" /> Add
-                </button>
-              </div>
-              {keyError && <p className="mt-1 text-xs font-medium text-red-600">{keyError}</p>}
-            </div>
+            <ExtraPropsEditor
+              objectValue={objectValue}
+              definedKeys={definedKeys}
+              extraEntries={extraEntries as [string, unknown][]}
+              additional={param.additionalProperties === true ? { kind: 'scalar' } : param.additionalProperties}
+              onChange={v => onChange(v)}
+            />
           )}
         </div>
       )}
@@ -1038,6 +1176,109 @@ function PoolEndpointsReference({ onCopy }: { onCopy: (ok: boolean, label: strin
   );
 }
 
+// ── Pool node labels quick reference ──
+// Sidebar companion for the System step: always visible so users can look up
+// and copy node label keys/values while filling in system parameters
+// (e.g. nodeSelectors). Labels are grouped by key, one value per row.
+function NodeLabelsReference({ labels, onCopy }: { labels: string[]; onCopy: (ok: boolean, label: string) => void }) {
+  const [query, setQuery] = useState('');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const groups = new Map<string, string[]>();
+  for (const encoded of labels) {
+    const idx = encoded.indexOf(':');
+    const key = (idx < 0 ? encoded : encoded.slice(0, idx)).trim();
+    const value = (idx < 0 ? '' : encoded.slice(idx + 1)).trim();
+    if (!key) continue;
+    const list = groups.get(key) ?? [];
+    if (!list.includes(value)) list.push(value);
+    groups.set(key, list);
+  }
+  const keys = Array.from(groups.keys()).sort((a, b) => a.localeCompare(b));
+  const q = query.trim().toLowerCase();
+  const visibleKeys = keys.filter(k =>
+    !q || k.toLowerCase().includes(q) || groups.get(k)!.some(v => v.toLowerCase().includes(q))
+  );
+
+  const handleCopy = async (key: string, value: string) => {
+    const ok = await copyTextToClipboard(value);
+    if (ok) {
+      const id = `${key}:${value}`;
+      setCopiedKey(id);
+      setTimeout(() => setCopiedKey(current => (current === id ? null : current)), 2000);
+    }
+    onCopy(ok, `${key}: ${value}`);
+  };
+
+  return (
+    <aside className="overflow-hidden rounded-lg border border-border bg-card flex flex-col max-h-[60vh] lg:max-h-none lg:sticky lg:top-0">
+      <div className="flex items-center gap-2 bg-muted/40 px-4 py-2.5 text-sm font-semibold border-b border-border">
+        <Boxes className="h-4 w-4 shrink-0 text-muted-foreground" />
+        <span>Pool node labels</span>
+        <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+          {labels.length} available
+        </span>
+      </div>
+      <div className="flex flex-col gap-3 px-4 py-3 overflow-y-auto">
+        <p className="text-xs text-muted-foreground">Copy &amp; paste into system parameters</p>
+        {keys.length === 0 ? (
+          <p className="rounded-md border border-dashed border-border px-3 py-4 text-center text-sm text-muted-foreground">
+            No node labels found in the pool.
+          </p>
+        ) : (
+          <>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <input
+                type="text"
+                value={query}
+                onChange={e => setQuery(e.target.value)}
+                placeholder="Filter by key or value…"
+                className="w-full rounded-md border border-border bg-background py-2 pl-9 pr-3 text-sm focus:outline-none focus:ring-1 focus:ring-primary"
+              />
+            </div>
+            {visibleKeys.length === 0 ? (
+              <p className="text-center text-sm text-muted-foreground">No labels match “{query.trim()}”.</p>
+            ) : (
+              <div className="space-y-2">
+                {visibleKeys.map(k => (
+                  <div key={k} className="overflow-hidden rounded-md border border-border/70">
+                    <div className="bg-muted/50 px-3 py-1.5">
+                      <code className="block truncate text-xs font-semibold text-foreground" title={k}>{k}</code>
+                    </div>
+                    <ul className="divide-y divide-border/60">
+                      {groups.get(k)!.map(v => {
+                        const id = `${k}:${v}`;
+                        const copied = copiedKey === id;
+                        return (
+                          <li key={id} className="flex items-center gap-2 px-3 py-1.5">
+                            <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" title={v}>
+                              {v || <span className="italic">(empty)</span>}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(k, v)}
+                              className="flex shrink-0 items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-accent"
+                              title={`Copy ${k}: ${v}`}
+                            >
+                              {copied ? <Check className="h-3.5 w-3.5 text-green-600" /> : <Copy className="h-3.5 w-3.5 text-muted-foreground" />}
+                              {copied ? 'Copied' : 'Copy'}
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </aside>
+  );
+}
+
 function JobsContent() {
   const { userSpaces, selectedUserSpace, loadConnectionState } = useConnectionStore();
 
@@ -1082,13 +1323,10 @@ function JobsContent() {
   const [jobName, setJobName] = useState('');
   const [deploying, setDeploying] = useState(false);
   const [availableLabels, setAvailableLabels] = useState<string[]>([]);
-  const [selectedLabels, setSelectedLabels] = useState<Record<string, string[]>>({});
-  const [labelMode, setLabelMode] = useState<'AND' | 'OR'>('AND');
   const [randomSuffix, setRandomSuffix] = useState(true);
-  const [resourcesParams, setResourcesParams] = useState<Record<string, TemplateParam>>({});
-  const [resourcesValues, setResourcesValues] = useState<Record<string, unknown>>({});
-  const [maxResources, setMaxResources] = useState<Record<string, number>>({});
-  const [maxResourcesLoading, setMaxResourcesLoading] = useState(false);
+  const [baseParams, setBaseParams] = useState<Record<string, TemplateParam>>({});
+  const [baseValues, setBaseValues] = useState<Record<string, unknown>>({});
+  const [baseLoading, setBaseLoading] = useState(false);
 
   // Logs modal
   const [logsJob, setLogsJob] = useState<Job | null>(null);
@@ -1232,12 +1470,13 @@ function JobsContent() {
     loadJobs(namespaceFilter);
   }, [namespaceFilter]);
 
-  // Load max resources when deploy modal is open on step 1 (targets) and labels change
+  // Load system-wide base parameters once per modal open so Panel 2 can
+  // render overrides from the kalavai-base parent chart schema.
   useEffect(() => {
-    if (deployOpen && deployStep === 1) {
-      loadMaxResources();
+    if (deployOpen && deployStep === 1 && Object.keys(baseParams).length === 0 && !baseLoading) {
+      void loadBaseParams();
     }
-  }, [deployOpen, deployStep, selectedLabels]);
+  }, [deployOpen, deployStep]);
 
   const loadJobs = async (ns: string | null) => {
     setIsLoading(true); setError(null);
@@ -1277,34 +1516,36 @@ function JobsContent() {
     finally { setIsLoading(false); }
   };
 
-  const loadMaxResources = async () => {
-    setMaxResourcesLoading(true);
+  const loadBaseParams = async () => {
+    setBaseLoading(true);
     try {
-      // Convert selectedLabels from Record<string, string[]> to Record<string, string>
-      // by taking the first value from each array
-      const nodeLabels: Record<string, string> = {};
-      Object.entries(selectedLabels).forEach(([key, values]) => {
-        if (values && values.length > 0) {
-          nodeLabels[key] = values[0];
-        }
-      });
-      console.log('[loadMaxResources] Calling API with nodeLabels:', nodeLabels);
-      const data = await kalavaiApi.getMaxResources(nodeLabels);
-      console.log('[loadMaxResources] Received data:', data);
-      setMaxResources(data || {});
+      const data = await kalavaiApi.fetchTemplateAll(BASE_TEMPLATE_NAME);
+      if (data?.error) {
+        console.error('[loadBaseParams] error:', data.error);
+        setBaseParams({});
+        setBaseValues({});
+        return;
+      }
+      const p = buildParams(data);
+      setBaseParams(p);
+      const defaults: Record<string, unknown> = {};
+      Object.entries(p).forEach(([k, v]) => { defaults[k] = v.default; });
+      // Preserve any user edits made while loading (e.g. fast navigation).
+      setBaseValues(prev => ({ ...defaults, ...prev }));
     } catch (err) {
-      console.error('[loadMaxResources] error:', err);
-      setMaxResources({});
+      console.error('[loadBaseParams] error:', err);
+      setBaseParams({});
+      setBaseValues({});
     } finally {
-      setMaxResourcesLoading(false);
+      setBaseLoading(false);
     }
   };
 
   const openDeployModal = async () => {
     setDeployOpen(true); setDeployStep(0); setSelectedCategory(''); setSelectedTemplate('');
     setTemplateData(null); setParams({}); setFormValues({});
-    setJobName(''); setSelectedLabels({}); setRandomSuffix(true);
-    setMaxResources({});
+    setJobName(''); setRandomSuffix(true);
+    setBaseParams({}); setBaseValues({}); setBaseLoading(false);
     // Reuse the short-term cache so reopening the modal doesn't refetch
     // the template list + per-template metadata.
     const cached = getCachedTemplates();
@@ -1399,23 +1640,8 @@ function JobsContent() {
       const defaults: Record<string, unknown> = {};
       Object.entries(p).forEach(([k, v]) => { defaults[k] = v.default; });
       setFormValues(defaults);
-      
-      // Build resources params
-      const rp = buildResourcesParams(data);
-      setResourcesParams(rp);
-      const resourceDefaults: Record<string, unknown> = {};
-      Object.entries(rp).forEach(([k, v]) => { resourceDefaults[k] = v.default; });
-      setResourcesValues(resourceDefaults);
     } catch (err) { showMsg('error', `Failed to load template: ${err}`); }
     finally { setTemplateLoading(false); }
-  };
-
-  const addTargetLabel = (encoded: string) => {
-    const idx = encoded.indexOf(':');
-    if (idx < 0) return;
-    const key = encoded.slice(0, idx).trim();
-    const value = encoded.slice(idx + 1).trim();
-    setSelectedLabels(prev => ({ ...prev, [key]: [...(prev[key] || []), value] }));
   };
 
   const handleDeploy = async () => {
@@ -1430,25 +1656,23 @@ function JobsContent() {
           .map(([key, value]) => `${key}: ${JSON.stringify(value)}`)
       );
       
-      // Cast all form values based on their schema types
+      // Cast all form values based on their schema types, then merge
+      // system-wide base overrides with template-specific values into a
+      // single `values` payload (template-specific wins on conflict).
       const castedValues = castFormValues(formValues, params);
+      const castedBase = castFormValues(baseValues, baseParams);
       console.log('[handleDeploy] Casted values:', JSON.stringify(castedValues, null, 2));
+      console.log('[handleDeploy] Casted base values:', JSON.stringify(castedBase, null, 2));
+      const mergedValues = { ...castedBase, ...castedValues };
       
       const payload: Parameters<typeof kalavaiApi.deployJob>[0] = {
         name: jobName.toLowerCase().trim(),
         template_name: selectedTemplate,
         template_version: templateData?.metadata?.version ?? undefined,
-        values: castedValues,
+        values: mergedValues,
         force_namespace: namespaceFilter ?? undefined,
         random_suffix: randomSuffix,
       };
-      if (Object.keys(selectedLabels).length > 0) {
-        payload.target_labels = selectedLabels;
-        payload.target_labels_ops = labelMode;
-      }
-      if (Object.keys(resourcesValues).length > 0) {
-        payload.resources = castFormValues(resourcesValues, resourcesParams);
-      }
       const result = await kalavaiApi.deployJob(payload);
       if (result?.error) { showMsg('error', result.error); }
       else { showMsg('success', `Job "${jobName}" submitted`); setDeployOpen(false); await loadJobs(namespaceFilter ?? null); }
@@ -1630,8 +1854,8 @@ function JobsContent() {
   const requiredParams = Object.values(params).filter(containsRequired);
   const optionalParams = Object.values(params).filter(p => !containsRequired(p));
   const missingRequired = getMissingRequired(params, formValues);
-  const missingResourcesRequired = getMissingRequired(resourcesParams, resourcesValues);
-  const canDeploy = jobName.trim() !== '' && missingRequired.length === 0 && missingResourcesRequired.length === 0;
+  const missingBaseRequired = getMissingRequired(baseParams, baseValues);
+  const canDeploy = jobName.trim() !== '' && missingRequired.length === 0 && missingBaseRequired.length === 0;
 
   // Group templates by their Helm `category` annotation for the category-first picker.
   const templateCategories = Array.from(new Set(templates.map(t => t.category || 'Other'))).sort((a, b) => {
@@ -1920,7 +2144,7 @@ function JobsContent() {
               <div>
                 <h2 className="font-semibold text-lg">Deploy your job</h2>
                 <div className="flex items-center gap-2 mt-1">
-                  {['Template', 'Targets', 'Parameters'].map((label, i) => (
+                  {['Template', 'System', 'Parameters'].map((label, i) => (
                     <span key={i} className={`text-xs px-2 py-0.5 rounded-full ${deployStep === i ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'}`}>
                       {i + 1}. {label}
                     </span>
@@ -2000,128 +2224,67 @@ function JobsContent() {
                 </div>
               )}
 
-              {/* Step 1: Select targets */}
+              {/* Step 1: System parameters */}
               {deployStep === 1 && (
                 <div className="space-y-4">
-                  <p className="text-sm font-medium">Select deployment targets <span className="text-muted-foreground font-normal">(leave blank for auto deploy)</span></p>
-                  {Object.keys(selectedLabels).length > 0 ? (
-                    <div className="space-y-2">
-                      <p className="text-xs text-muted-foreground">Selected labels:</p>
-                      {Object.entries(selectedLabels).map(([k, vals]) => (
-                        <div key={k} className="text-xs bg-muted px-3 py-1.5 rounded">{k}: {vals.join(', ')}</div>
-                      ))}
-                      <div className="flex items-center gap-3 pt-1">
-                        <span className="text-xs text-muted-foreground">Label operator:</span>
-                        {(['AND', 'OR'] as const).map(mode => (
-                          <label key={mode} className="flex items-center gap-1 text-sm cursor-pointer">
-                            <input type="radio" name="labelMode" value={mode} checked={labelMode === mode} onChange={() => setLabelMode(mode)} />
-                            {mode}
-                          </label>
-                        ))}
-                      </div>
-                    </div>
-                  ) : (
-                    <p className="text-sm text-muted-foreground">No labels selected</p>
-                  )}
-                  <div className="flex gap-2">
-                    <select className="flex-1 px-3 py-2 border border-border rounded-md text-sm bg-background"
-                      defaultValue="" onChange={e => { if (e.target.value) addTargetLabel(e.target.value); }}>
-                      <option value="">Select target label…</option>
-                      {availableLabels.map(l => <option key={l} value={l}>{l}</option>)}
-                    </select>
-                    <button onClick={() => setSelectedLabels({})} className="px-3 py-2 border border-border rounded-md text-sm hover:bg-accent">Clear</button>
-                  </div>
-                  
-                  {/* Resources section */}
-                  {Object.keys(resourcesParams).length > 0 && (
-                    <details className="border border-border rounded-md">
-                      <summary className="px-3 py-2 text-sm font-medium cursor-pointer hover:bg-muted">Resources</summary>
-                      <div className="px-3 pb-3 space-y-3 pt-2">
-                        {/* Max resources info panel */}
-                        {Object.keys(maxResources).length > 0 && (
-                          <div className="bg-muted/50 border border-border rounded-md p-3">
-                            <div className="flex items-center gap-2 mb-2">
-                              <Info className="w-4 h-4 text-muted-foreground" />
-                              <p className="text-sm font-medium">Max worker resources (available)</p>
-                              {maxResourcesLoading && <Loader2 className="w-3 h-3 animate-spin text-muted-foreground" />}
-                            </div>
-                            <div className="grid grid-cols-2 gap-2 text-xs">
-                              {maxResources.cpu !== undefined && maxResources.cpu > 0 && (
-                                <div className="flex justify-between">
-                                  <span className="text-muted-foreground">CPU cores:</span>
-                                  <span className="font-medium">{maxResources.cpu}</span>
-                                </div>
-                              )}
-                              {maxResources.memory !== undefined && maxResources.memory > 0 && (
-                                <div className="flex justify-between">
-                                  <span className="text-muted-foreground">Memory:</span>
-                                  <span className="font-medium">{(maxResources.memory / (1024 ** 3)).toFixed(2)} GB</span>
-                                </div>
-                              )}
-                              {maxResources['ephemeral-storage'] !== undefined && maxResources['ephemeral-storage'] > 0 && (
-                                <div className="flex justify-between">
-                                  <span className="text-muted-foreground">Storage:</span>
-                                  <span className="font-medium">{(maxResources['ephemeral-storage'] / (1024 ** 3)).toFixed(2)} GB</span>
-                                </div>
-                              )}
-                              {maxResources.vram !== undefined && maxResources.vram > 0 && (
-                                <div className="flex justify-between">
-                                  <span className="text-muted-foreground">GPU memory:</span>
-                                  <span className="font-medium">{(maxResources.vram / (1024 ** 3)).toFixed(2)} GB</span>
-                                </div>
-                              )}
-                              {Object.keys(maxResources).length > 0 && Object.values(maxResources).every(v => v === 0) && (
-                                <div className="col-span-2 text-muted-foreground text-center">
-                                  No resource data available
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        )}
-                        {(() => {
-                          const entries = Object.entries(resourcesParams);
-                          const objectEntries = entries.filter(([, p]) => hasType(p.type, 'object') && p.properties);
-                          const scalarEntries = entries.filter(([, p]) => !(hasType(p.type, 'object') && p.properties));
-                          return (
-                            <>
-                              {objectEntries.length > 0 && (
-                                <SingleOpenGroup key={`res-obj-${selectedTemplate}`} defaultOpenId={objectEntries[0][0]}>
-                                  {objectEntries.map(([name, param]) => (
-                                    <ObjectParamField
-                                      key={name}
-                                      param={param}
-                                      value={resourcesValues[name]}
-                                      onChange={v => setResourcesValues(prev => ({ ...prev, [name]: v }))}
-                                    />
-                                  ))}
-                                </SingleOpenGroup>
-                              )}
-                              {scalarEntries.map(([name, param]) => (
-                                <div key={name} className="rounded-lg border border-border/70 bg-card px-4 py-3">
-                                  <label className="mb-1.5 block text-sm font-medium">
-                                    <code className="font-semibold">{name}</code>{' '}
-                                    {param.required && <span className="font-bold text-red-500">*</span>}
-                                  </label>
-                                  <ParamField
+                  <p className="text-sm font-medium">Set system parameters <span className="text-muted-foreground font-normal">(from {BASE_TEMPLATE_NAME}, applied to every template)</span></p>
+                  <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_300px] lg:items-start">
+                    <div className="space-y-3 min-w-0">
+                      {baseLoading ? (
+                        <div className="flex justify-center py-4"><Loader2 className="w-5 h-5 animate-spin text-primary" /></div>
+                      ) : Object.keys(baseParams).length === 0 ? (
+                        <p className="text-sm text-muted-foreground">No system-wide parameters found in {BASE_TEMPLATE_NAME}.</p>
+                      ) : (
+                        (() => {
+                        const entries = Object.entries(baseParams);
+                        const objectEntries = entries.filter(([, p]) => hasType(p.type, 'object') && p.properties);
+                        const scalarEntries = entries.filter(([, p]) => !(hasType(p.type, 'object') && p.properties));
+                        return (
+                          <>
+                            {objectEntries.length > 0 && (
+                              <SingleOpenGroup key={`base-obj-${selectedTemplate}`} defaultOpenId={null}>
+                                {objectEntries.map(([name, param]) => (
+                                  <ObjectParamField
+                                    key={name}
                                     param={param}
-                                    value={resourcesValues[name]}
-                                    onChange={v => setResourcesValues(prev => ({ ...prev, [name]: v }))}
-                                    invalid={param.required && isEmptyValue(resourcesValues[name], param)}
+                                    value={baseValues[name]}
+                                    onChange={v => setBaseValues(prev => ({ ...prev, [name]: v }))}
                                   />
-                                  {param.description && (
-                                    <p className="mt-1.5 text-[13px] leading-relaxed text-muted-foreground">{param.description}</p>
-                                  )}
-                                  {param.required && isEmptyValue(resourcesValues[name], param) && (
-                                    <p className="mt-1 text-xs font-medium text-red-600">This field is required</p>
-                                  )}
-                                </div>
-                              ))}
-                            </>
-                          );
-                        })()}
-                      </div>
-                    </details>
-                  )}
+                                ))}
+                              </SingleOpenGroup>
+                            )}
+                            {scalarEntries.map(([name, param]) => (
+                              <div key={name} className="rounded-lg border border-border/70 bg-card px-4 py-3">
+                                <label className="mb-1.5 block text-sm font-medium">
+                                  <code className="font-semibold">{name}</code>{' '}
+                                  {param.required && <span className="font-bold text-red-500">*</span>}
+                                </label>
+                                <ParamField
+                                  param={param}
+                                  value={baseValues[name]}
+                                  onChange={v => setBaseValues(prev => ({ ...prev, [name]: v }))}
+                                  invalid={param.required && isEmptyValue(baseValues[name], param)}
+                                />
+                                {param.description && (
+                                  <p className="mt-1.5 text-[13px] leading-relaxed text-muted-foreground">{param.description}</p>
+                                )}
+                                {param.required && isEmptyValue(baseValues[name], param) && (
+                                  <p className="mt-1 text-xs font-medium text-red-600">This field is required</p>
+                                )}
+                              </div>
+                            ))}
+                          </>
+                        );
+                      })()
+                    )}
+                    </div>
+                    <NodeLabelsReference
+                      labels={availableLabels}
+                      onCopy={(ok, label) =>
+                        showMsg(ok ? 'success' : 'error', ok ? `Copied ${label} to clipboard` : 'Failed to copy label to clipboard')
+                      }
+                    />
+                  </div>
                 </div>
               )}
 
@@ -2154,12 +2317,12 @@ function JobsContent() {
                       Add random suffix to job name
                     </label>
                   </div>
-                  {(missingRequired.length > 0 || missingResourcesRequired.length > 0) && (
+                  {(missingRequired.length > 0 || missingBaseRequired.length > 0) && (
                     <div className="flex items-start gap-2 px-4 py-3 bg-red-50 border border-red-200 rounded-md text-red-700 text-sm">
                       <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                       <div>
-                        <p className="font-medium">Required fields missing: {missingRequired.length + missingResourcesRequired.length}</p>
-                        <p className="text-xs mt-0.5 break-all">{[...missingRequired, ...missingResourcesRequired.map(m => `resources.${m}`)].join(', ')}</p>
+                        <p className="font-medium">Required fields missing: {missingRequired.length + missingBaseRequired.length}</p>
+                        <p className="text-xs mt-0.5 break-all">{[...missingRequired, ...missingBaseRequired.map(m => `base.${m}`)].join(', ')}</p>
                       </div>
                     </div>
                   )}
@@ -2289,7 +2452,7 @@ function JobsContent() {
                   </button>
                 ) : (
                   <button onClick={handleDeploy} disabled={!canDeploy || deploying}
-                    title={!canDeploy ? `Fill all required fields: ${[...missingRequired, ...missingResourcesRequired.map(m => `resources.${m}`)].join(', ') || 'job name'}` : 'Deploy job'}
+                    title={!canDeploy ? `Fill all required fields: ${[...missingRequired, ...missingBaseRequired.map(m => `base.${m}`)].join(', ') || 'job name'}` : 'Deploy job'}
                     className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-md text-sm font-medium hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed">
                     {deploying && <Loader2 className="w-4 h-4 animate-spin" />} Deploy
                   </button>
