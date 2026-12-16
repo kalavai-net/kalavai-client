@@ -114,10 +114,6 @@ class DeployJobRequest(BaseModel):
     template_version: Optional[str] = Field(None, description="Version of the job template")
     values: dict = Field(description="Job configuration values")
     force_namespace: Optional[Union[str, None]] = Field(None, description="Optional namespace override")
-    target_labels: Optional[Union[dict[str, Union[str, List]], None]] = Field(None, description="Optional target node labels")
-    target_labels_ops: Optional[Literal["OR", "AND"]] = Field("AND", description="Optional target node labels operator")
-    priority: Literal["kalavai-system-priority", "user-high-priority", "user-spot-priority", "test-low-priority", "test-high-priority"] = "user-spot-priority"
-    resources: Optional[Union[None, dict[str, Any]]] = Field(None, description="Optional resources to request")
     random_suffix: bool = Field(True, description="Whether to add a random suffix to the job name")
     
 class UpdateJobRequest(BaseModel):

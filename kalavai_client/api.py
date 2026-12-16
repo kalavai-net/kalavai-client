@@ -587,6 +587,7 @@ def max_resources(request: Optional[NodesActionRequest]=NodesActionRequest(), ap
     max_resources = defaultdict(float)
     for _, resources in result.get("available", {}).items():
         for key in ["cpu", "ephemeral-storage", "memory"]:
+            # TODO: causes string vs float comparison issues, need to convert to float?
             max_resources[key] = max(max_resources[key], resources.get(key, 0.0))
         for gpu in resources.get("gpus", []):
             max_resources["vram"] = max(max_resources["vram"], gpu.get("vram", 0.0))
@@ -814,11 +815,7 @@ def job_deploy(request: DeployJobRequest, api_key: str = Depends(verify_api_key)
         template_version=request.template_version,
         values_dict=request.values,
         force_namespace=request.force_namespace,
-        target_labels=request.target_labels,
-        target_labels_ops=request.target_labels_ops,
         random_suffix=request.random_suffix,
-        resources=request.resources,
-        priority=FORCED_PRIORITY if FORCED_PRIORITY is not None else request.priority
     )
     return result
 
@@ -846,7 +843,7 @@ def job_update(request: UpdateJobRequest, api_key: str = Depends(verify_api_key)
     return result
 
 @app.post("/deploy_custom_job",
-    operation_id="deploy_bustom_job",
+    operation_id="deploy_custom_job",
     summary="Deploy a new custom job to the pool",
     description="Deploys a new job to the Kalavai pool using a specified template and configuration. The job will be scheduled on appropriate nodes based on resource availability and any specified target labels.",
     tags=["job_management"],
@@ -866,8 +863,7 @@ def custom_job_deploy(request: CustomDeployJobRequest, api_key: str = Depends(ve
         values_dict=request.values,
         force_namespace=request.force_namespace,
         default_values=request.default_values,
-        target_labels=request.target_labels,
-        priority=FORCED_PRIORITY if FORCED_PRIORITY is not None else request.priority
+        target_labels=request.target_labels
     )
     return result
 

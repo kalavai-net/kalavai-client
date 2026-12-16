@@ -673,12 +673,8 @@ def deploy_job(
     template_repo,
     values_dict,
     template_version=None,
-    priority="user-spot-priority",
     force_namespace=None,
-    target_labels=None,
-    target_labels_ops="AND",
-    random_suffix=True,
-    resources=None
+    random_suffix=True
 ):
     """Deploy a KalavaiJob template"""
     # deploy template with kube-watcher
@@ -694,11 +690,7 @@ def deploy_job(
         "template_chart": template_name,
         "template_values": values_dict,
         "template_version": template_version,
-        "priority": priority,
-        "target_labels": target_labels,
-        "target_labels_ops": target_labels_ops,
-        "random_suffix": random_suffix,
-        "resources": resources
+        "random_suffix": random_suffix
     }
     try:
         result = request_to_server(
