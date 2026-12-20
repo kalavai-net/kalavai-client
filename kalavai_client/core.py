@@ -35,7 +35,6 @@ from kalavai_client.utils import (
     READONLY_AUTH_KEY,
     WRITE_AUTH_KEY,
     WATCHER_PORT_KEY,
-    WATCHER_SERVICE_KEY,
     WATCHER_IMAGE_TAG_KEY,
     USER_NODE_LABEL_KEY,
     KALAVAI_API_URL_KEY,
@@ -158,10 +157,10 @@ def check_seed_compatibility():
     logs = []
     try:
         run_cmd(f"{CONTAINER_CMD} ps", hide_output=True)
-    except:
+    except Exception:
         logs.append(f"[red]{CONTAINER_CMD} not installed. Install instructions:\n")
         logs.append("   Windows / Linux / MacOS: https://docs.docker.com/engine/install/\n")
-    
+
     return {"issues": logs}
 
 def check_worker_compatibility():
@@ -169,7 +168,7 @@ def check_worker_compatibility():
     logs = []
     try:
         run_cmd(f"{CONTAINER_CMD} ps", hide_output=True)
-    except:
+    except Exception:
         logs.append(f"[red]{CONTAINER_CMD} not installed. Install instructions:\n")
         logs.append("   Windows / Linux / MacOS: https://docs.docker.com/engine/install/\n")
     
@@ -186,7 +185,7 @@ def get_ip_addresses(subnet=None):
                     continue
                 if subnet is None or ipaddress.ip_address(ip) in ipaddress.ip_network(subnet):
                     ips.append(ip)
-            except:
+            except Exception:
                 pass
         time.sleep(2)
         retry -= 1
@@ -1551,7 +1550,7 @@ def pause_agent(retries=3):
                 return {"success"}
             time.sleep(5)
             retries -= 1
-    except:
+    except Exception:
         return {"error": "Could not pause agent"}
 
 def resume_agent(retries=3):
@@ -1562,7 +1561,7 @@ def resume_agent(retries=3):
                 return {"success"}
             time.sleep(5)
             retries -= 1
-    except:
+    except Exception:
         return {"error": "Could not resume agent"}
 
 def cleanup_local():
@@ -1609,7 +1608,7 @@ def stop_pool(skip_node_deletion=False):
         if vpns is not None:
             for vpn in vpns:
                 logs.append(f"You have left {vpn} VPN")
-    except:
+    except Exception:
         # no vpn
         pass
 
