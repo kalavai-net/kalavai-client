@@ -13,7 +13,7 @@ import {
   setCachedJobEndpoints,
   type CachedJobEndpoint,
 } from '@/utils/jobEndpointsCache';
-import { Loader2, ExternalLink, Trash2, Plus, X, RefreshCw, ChevronLeft, ChevronRight, ChevronDown, AlertTriangle, CheckCircle, Check, Copy, Info, Filter, Boxes, Link2, FileSearch, Search, Pause, Play } from 'lucide-react';
+import { Loader2, ExternalLink, Trash2, Plus, X, RefreshCw, ChevronLeft, ChevronRight, ChevronDown, AlertTriangle, CheckCircle, Check, Copy, Info, Filter, Boxes, Link2, FileSearch, Search, Pause, Play, Pencil } from 'lucide-react';
 
 interface Job {
   job_id: string;
@@ -73,6 +73,7 @@ interface TemplateData {
     properties?: Record<string, {
       type: string | string[];
       description?: string;
+      default?: unknown;
       enum?: unknown[];
       properties?: Record<string, any>;
       additionalProperties?: boolean | Record<string, any>;
@@ -269,7 +270,7 @@ function processObjectProperties(
   const result: Record<string, TemplateParam> = {};
   
   Object.entries(properties).forEach(([name, schema]: [string, any]) => {
-    const value = values?.[name];
+    const value = values && Object.prototype.hasOwnProperty.call(values, name) ? values[name] : schema.default;
     const isRequired = requiredFields.includes(name);
     
     console.log(`${indent}[processObjectProperties] Processing field: ${name}, type: ${schema.type}, value:`, value);
@@ -360,7 +361,7 @@ function buildParams(data: TemplateData): Record<string, TemplateParam> {
   const valuesRecord = (data.values || {}) as Record<string, unknown>;
 
   Object.entries(schemaProps).forEach(([name, schema]: [string, any]) => {
-    const value = valuesRecord?.[name];
+    const value = Object.prototype.hasOwnProperty.call(valuesRecord, name) ? valuesRecord[name] : schema.default;
     
     console.log(`[buildParams] Processing top-level field: ${name}, type: ${schema.type}, value:`, value);
     
@@ -429,6 +430,96 @@ function buildParams(data: TemplateData): Record<string, TemplateParam> {
   console.log(`[buildParams] Object fields:`, Object.entries(params).filter(([_, p]) => p.type === 'object').map(([name, p]) => `${name} (${Object.keys(p.properties || {}).length} properties)`));
   
   return params;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function mergeValueObjects(base: Record<string, unknown>, overrides: Record<string, unknown>): Record<string, unknown> {
+  const result = { ...base };
+  Object.entries(overrides).forEach(([key, value]) => {
+    const baseValue = result[key];
+    result[key] = isRecord(baseValue) && isRecord(value)
+      ? mergeValueObjects(baseValue, value)
+      : value;
+  });
+  return result;
+}
+
+function getSchemaDefaultValues(schema: TemplateData['schema'] | undefined): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  Object.entries(schema?.properties || {}).forEach(([name, property]) => {
+    if (hasType(property.type, 'object')) {
+      if (property.default === null) {
+        result[name] = null;
+        return;
+      }
+      const ownDefault = isRecord(property.default) ? property.default : {};
+      const value = mergeValueObjects(getSchemaDefaultValues(property), ownDefault);
+      if (property.default !== undefined || Object.keys(value).length > 0) result[name] = value;
+      return;
+    }
+    if (property.default !== undefined) result[name] = property.default;
+  });
+  return result;
+}
+
+function getJobTemplateName(job: Job): string | undefined {
+  const spec = job.spec || {};
+  const template = isRecord(spec.template) ? spec.template : {};
+  const chart = typeof template.chart === 'string' && template.chart.trim()
+    ? template.chart.trim()
+    : job.template?.trim();
+  if (!chart) return undefined;
+  if (chart.includes('/')) return chart;
+  const repo = [template.repo, template.repository, template.template_repo, spec.template_repo, spec.templateRepo]
+    .find((value): value is string => typeof value === 'string' && value.trim() !== '');
+  return repo ? `${repo.trim()}/${chart}` : chart;
+}
+
+function getJobTemplateValues(job: Job): Record<string, unknown> {
+  const spec = job.spec || {};
+  const template = isRecord(spec.template) ? spec.template : {};
+  const candidates: unknown[] = [
+    template.values,
+    template.values_dict,
+    template.template_values,
+    template.templateValues,
+    spec.template_values,
+    spec.templateValues,
+    spec.values,
+  ];
+  const values = candidates.find((candidate): candidate is Record<string, unknown> => isRecord(candidate));
+  return values ? { ...values } : {};
+}
+
+function getJobTemplateVersion(job: Job): string | undefined {
+  const spec = job.spec || {};
+  const template = isRecord(spec.template) ? spec.template : {};
+  const version = template.version ?? template.chart_version ?? spec.template_version ?? spec.templateVersion;
+  return typeof version === 'string' || typeof version === 'number' ? String(version) : undefined;
+}
+
+function getParamsValues(params: Record<string, TemplateParam>): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  Object.entries(params).forEach(([name, param]) => {
+    if (hasType(param.type, 'object')) {
+      if (param.default === null) {
+        result[name] = null;
+        return;
+      }
+      const value: Record<string, unknown> = isRecord(param.default) ? { ...param.default } : {};
+      const nestedValues = getParamsValues(param.properties || {});
+      Object.entries(nestedValues).forEach(([key, nestedValue]) => {
+        if (nestedValue !== undefined || Object.prototype.hasOwnProperty.call(value, key)) value[key] = nestedValue;
+      });
+      if (param.default !== undefined || Object.keys(value).length > 0 || param.required) result[name] = value;
+      return;
+    }
+    result[name] = param.default;
+  });
+  return result;
 }
 
 // System-wide parameters live in the parent chart every template depends on.
@@ -1328,6 +1419,15 @@ function JobsContent() {
   const [baseValues, setBaseValues] = useState<Record<string, unknown>>({});
   const [baseLoading, setBaseLoading] = useState(false);
 
+  const [editJob, setEditJob] = useState<Job | null>(null);
+  const [editTemplateData, setEditTemplateData] = useState<TemplateData | null>(null);
+  const [editParams, setEditParams] = useState<Record<string, TemplateParam>>({});
+  const [editValues, setEditValues] = useState<Record<string, unknown>>({});
+  const [editLoading, setEditLoading] = useState(false);
+  const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const editRequestRef = useRef(0);
+
   // Logs modal
   const [logsJob, setLogsJob] = useState<Job | null>(null);
   const [logsTab, setLogsTab] = useState<'job' | 'status' | 'logs'>('job');
@@ -1680,6 +1780,91 @@ function JobsContent() {
     finally { setDeploying(false); }
   };
 
+  const closeEditModal = () => {
+    editRequestRef.current += 1;
+    setEditJob(null);
+    setEditTemplateData(null);
+    setEditParams({});
+    setEditValues({});
+    setEditError(null);
+    setEditLoading(false);
+  };
+
+  const openEditModal = async (job: Job) => {
+    const requestId = ++editRequestRef.current;
+    setEditJob(job);
+    setEditTemplateData(null);
+    setEditParams({});
+    setEditValues({});
+    setEditError(null);
+    setEditLoading(true);
+    const templateName = getJobTemplateName(job);
+    if (!templateName) {
+      setEditError('This job does not have a template schema to edit.');
+      setEditLoading(false);
+      return;
+    }
+    try {
+      const data = await kalavaiApi.fetchTemplateAll(templateName);
+      if (requestId !== editRequestRef.current) return;
+      if (!data || data.error) {
+        setEditError(data?.error ? String(data.error) : 'Failed to load the template schema.');
+        return;
+      }
+      if (data.schema?.error) {
+        setEditError(String(data.schema.error));
+        return;
+      }
+      const currentValues = getJobTemplateValues(job);
+      const templateValues = isRecord(data.values) ? data.values : {};
+      const values = mergeValueObjects(
+        mergeValueObjects(templateValues, getSchemaDefaultValues(data.schema)),
+        currentValues
+      );
+      const nextParams = buildParams({ ...data, values });
+      setEditTemplateData(data);
+      setEditParams(nextParams);
+      setEditValues(getParamsValues(nextParams));
+    } catch (err) {
+      if (requestId === editRequestRef.current) setEditError(`Failed to load template: ${err}`);
+    } finally {
+      if (requestId === editRequestRef.current) setEditLoading(false);
+    }
+  };
+
+  const handleUpdate = async () => {
+    if (!editJob || !editTemplateData || editSaving) return;
+    const missing = getMissingRequired(editParams, editValues);
+    if (missing.length > 0) {
+      setEditError(`Required fields missing: ${missing.join(', ')}`);
+      return;
+    }
+    setEditSaving(true);
+    setEditError(null);
+    try {
+      const castedValues = castFormValues(editValues, editParams);
+      const values = { ...getJobTemplateValues(editJob), ...castedValues };
+      const payload: Parameters<typeof kalavaiApi.updateJob>[0] = {
+        name: editJob.name,
+        force_namespace: editJob.owner || namespaceFilter || undefined,
+        values,
+        template_version: getJobTemplateVersion(editJob),
+      };
+      const result = await kalavaiApi.updateJob(payload);
+      if (result?.error) {
+        setEditError(String(result.error));
+        return;
+      }
+      showMsg('success', `Job "${editJob.name}" updated`);
+      closeEditModal();
+      await loadJobs(namespaceFilter ?? null);
+    } catch (err) {
+      setEditError(`Update failed: ${err}`);
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
   const handleDelete = async (job: Job) => {
     try {
       const result = await kalavaiApi.deleteJob(job.name, job.owner);
@@ -1856,6 +2041,10 @@ function JobsContent() {
   const missingRequired = getMissingRequired(params, formValues);
   const missingBaseRequired = getMissingRequired(baseParams, baseValues);
   const canDeploy = jobName.trim() !== '' && missingRequired.length === 0 && missingBaseRequired.length === 0;
+  const editMissingRequired = getMissingRequired(editParams, editValues);
+  const editEntries = Object.values(editParams);
+  const editObjectParams = editEntries.filter(p => hasType(p.type, 'object'));
+  const editScalarParams = editEntries.filter(p => !hasType(p.type, 'object'));
 
   // Group templates by their Helm `category` annotation for the category-first picker.
   const templateCategories = Array.from(new Set(templates.map(t => t.category || 'Other'))).sort((a, b) => {
@@ -2030,6 +2219,9 @@ function JobsContent() {
                       </button>
                       <span className="hidden sm:block shrink-0">{statusBadge(job.status, job.suspended)}</span>
                       <div className="flex shrink-0 items-center gap-0.5">
+                        <button onClick={() => { void openEditModal(job); }} className="p-1.5 hover:bg-accent rounded" title="Edit job values">
+                          <Pencil className="w-4 h-4 text-muted-foreground" />
+                        </button>
                         <button onClick={() => openLogs(job)} className="p-1.5 hover:bg-accent rounded" title="Inspect logs & spec">
                           <FileSearch className="w-4 h-4 text-muted-foreground" />
                         </button>
@@ -2134,6 +2326,100 @@ function JobsContent() {
           </div>
         );
       })()}
+
+      {editJob && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={() => { if (!editSaving) closeEditModal(); }}>
+          <div className="bg-card border border-border rounded-lg shadow-xl w-full max-w-5xl mx-4 max-h-[90vh] flex flex-col" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between px-6 py-4 border-b border-border">
+              <div>
+                <h2 className="font-semibold text-lg">Edit job: {editJob.name}</h2>
+                <p className="text-xs text-muted-foreground mt-1">
+                  Namespace: {editJob.owner}{editJob.template ? ` · Template: ${getJobTemplateName(editJob) ?? editJob.template}` : ''}
+                </p>
+              </div>
+              <button onClick={closeEditModal} disabled={editSaving} className="p-1 hover:bg-accent rounded disabled:opacity-50">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="overflow-y-auto flex-1 px-6 py-5">
+              {editError && (
+                <div className="flex items-start gap-2 px-4 py-3 mb-4 bg-red-50 border border-red-200 rounded-md text-red-700 text-sm">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{editError}</span>
+                </div>
+              )}
+              {editLoading ? (
+                <div className="flex justify-center py-10"><Loader2 className="w-6 h-6 animate-spin text-primary" /></div>
+              ) : editTemplateData && editEntries.length > 0 ? (
+                <div className="space-y-4">
+                  <p className="text-sm font-medium">Update template values</p>
+                  {editMissingRequired.length > 0 && (
+                    <div className="flex items-start gap-2 px-4 py-3 bg-red-50 border border-red-200 rounded-md text-red-700 text-sm">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <div>
+                        <p className="font-medium">Required fields missing: {editMissingRequired.length}</p>
+                        <p className="text-xs mt-0.5 break-all">{editMissingRequired.join(', ')}</p>
+                      </div>
+                    </div>
+                  )}
+                  {editObjectParams.length > 0 && (
+                    <SingleOpenGroup
+                      key={`edit-objects-${editJob.job_id}`}
+                      defaultOpenId={editObjectParams.find(p => countMissingInObject(p, editValues[p.name]) > 0)?.name ?? editObjectParams[0]?.name ?? null}
+                    >
+                      {editObjectParams.map(p => (
+                        <ObjectParamField
+                          key={p.name}
+                          param={p}
+                          value={editValues[p.name]}
+                          onChange={v => {
+                            setEditValues(prev => ({ ...prev, [p.name]: v }));
+                            setEditError(null);
+                          }}
+                        />
+                      ))}
+                    </SingleOpenGroup>
+                  )}
+                  {editScalarParams.map(p => {
+                    const invalid = p.required && isEmptyValue(editValues[p.name], p);
+                    return (
+                      <div key={p.name} className="rounded-lg border border-border bg-card px-4 py-3">
+                        <label className="block text-sm font-medium mb-1.5">
+                          <code className="font-semibold">{p.name}</code>{' '}
+                          {p.required && <span className="font-bold text-red-500">*</span>}
+                        </label>
+                        <ParamField
+                          param={p}
+                          value={editValues[p.name]}
+                          onChange={v => {
+                            setEditValues(prev => ({ ...prev, [p.name]: v }));
+                            setEditError(null);
+                          }}
+                          invalid={invalid}
+                        />
+                        {p.description && <p className="mt-1.5 text-[13px] leading-relaxed text-muted-foreground">{p.description}</p>}
+                        {invalid && <p className="text-xs font-medium text-red-600 mt-1">This field is required</p>}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : !editError ? (
+                <p className="text-sm text-muted-foreground text-center py-8">No editable parameters found in this template schema.</p>
+              ) : null}
+            </div>
+            <div className="flex items-center justify-end gap-2 px-6 py-4 border-t border-border">
+              <button onClick={closeEditModal} disabled={editSaving} className="px-4 py-2 border border-border rounded-md text-sm hover:bg-accent disabled:opacity-50">Cancel</button>
+              <button
+                onClick={() => { void handleUpdate(); }}
+                disabled={editLoading || editSaving || !editTemplateData || editMissingRequired.length > 0}
+                className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-md text-sm font-medium hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {editSaving && <Loader2 className="w-4 h-4 animate-spin" />} Save
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ── Deploy Modal (3 steps) ── */}
       {deployOpen && (

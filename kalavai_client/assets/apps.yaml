@@ -68,7 +68,7 @@ releases:
   - name: job-operator
     namespace: kalavai
     chart: kalavai-job-operator/kalavai-job-operator
-    version: 0.2.8
+    version: 0.2.11
     installed: true
     needs:
     - flux-system/flux

@@ -270,6 +270,15 @@ class KalavaiApiClient {
     return this.post('deploy_job', data);
   }
 
+  async updateJob(data: {
+    name: string;
+    force_namespace?: string;
+    template_version?: string;
+    values: Record<string, unknown>;
+  }) {
+    return this.post('update_job', data);
+  }
+
   async deployCustomJob(data: {
     template_str: string;
     values: Record<string, unknown>;

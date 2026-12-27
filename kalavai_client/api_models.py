@@ -119,8 +119,9 @@ class DeployJobRequest(BaseModel):
 class UpdateJobRequest(BaseModel):
     name: str = Field(description="Name of the job")
     force_namespace: Optional[Union[str, None]] = Field(None, description="Optional namespace override")
-    spec: dict = Field(description="Job specification to update")
-
+    template_version: Optional[str] = Field(None, description="Version of the job template")
+    values: dict = Field(description="Job configuration values")
+        
 class CustomDeployJobRequest(BaseModel):
     template_str: str = Field(description="YAML str containing the custom template job to use")
     values: dict = Field(description="Job configuration values")

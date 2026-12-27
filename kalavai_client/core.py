@@ -708,14 +708,16 @@ def deploy_job(
 
 def update_job(
     job_name,
-    spec,
+    values_dict,
+    template_version=None,
     force_namespace=None
 ):
     # submit custom deployment
     data = {
         "name": job_name,
         "force_namespace": force_namespace,
-        "spec": spec
+        "template_values": values_dict,
+        "template_version": template_version
     }
 
     try:

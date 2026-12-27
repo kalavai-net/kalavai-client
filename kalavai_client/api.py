@@ -838,7 +838,8 @@ def job_update(request: UpdateJobRequest, api_key: str = Depends(verify_api_key)
     result = update_job(
         job_name=request.name,
         force_namespace=namespace,
-        spec=request.spec
+        values_dict=request.values,
+        template_version=request.template_version,
     )
     return result
 
