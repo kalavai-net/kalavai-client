@@ -92,7 +92,7 @@ class KalavaiAuth():
         """
         try:
             return self.user_session[_USER_KEY]
-        except:
+        except Exception:
             return None
 
 

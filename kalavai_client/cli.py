@@ -184,8 +184,8 @@ def input_gpus(non_interactive=False):
                 num_gpus = user_confirm(
                     question=f"{max_gpus} NVIDIA GPU(s) detected. How many GPUs would you like to include?",
                     options=range(max_gpus+1)
-                ) 
-    except:
+                )
+    except Exception:
         console.log(f"[red]WARNING: error when fetching NVIDIA GPU info. GPUs will not be used on this local machine")
     return num_gpus
 
@@ -242,7 +242,7 @@ def gui__start(
             serv.close()
             selected_port = port
             break
-        except:
+        except Exception:
             #port closed
             pass
     

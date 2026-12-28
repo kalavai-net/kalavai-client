@@ -39,7 +39,7 @@ def server_request(method, endpoint):
         return {}
     try:
         return response.json()
-    except:
+    except Exception:
         return {response.text}
 
 def ping(host):

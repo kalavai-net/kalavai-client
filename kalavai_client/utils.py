@@ -95,7 +95,7 @@ def get_max_gpus():
             return int(run_cmd("nvidia-smi -L | wc -l").decode())
         else:
             return 0
-    except:
+    except Exception:
         return 0
 
 def is_storage_compatible():
@@ -112,7 +112,7 @@ def is_storage_compatible():
             "microsoft" in run_cmd("cat /proc/version").decode().lower()
         ])
         return not flagged
-    except:
+    except Exception:
         return False
 ################
 
@@ -289,7 +289,7 @@ def leave_vpn(container_name):
         for vpn in left_vpns:
             run_cmd(f"{CONTAINER_CMD} exec {container_name} netclient leave {vpn}")
         return left_vpns
-    except:
+    except Exception:
         return None
     
 def has_api_details():
@@ -472,7 +472,7 @@ def user_confirm(question: str, options: list, multiple: bool=False) -> int:
             if reply >= 0 and reply <= len(options):
                 return reply
 
-    except:
+    except Exception:
         return None
     return None
 
@@ -503,13 +503,13 @@ def safe_remove(filepath, force=True):
         if os.path.isdir(filepath):
             shutil.rmtree(filepath)
         return
-    except:
+    except Exception:
         pass
 
     if force:
         try:
             run_cmd(f"rm -rf {filepath}")
-        except:
+        except Exception:
             pass
 
 

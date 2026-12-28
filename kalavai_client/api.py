@@ -101,7 +101,6 @@ from kalavai_client.utils import (
 )
 from kalavai_client.metrics import MetricsAPI
 
-import logging
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
 
